@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {examples} from '../public/personas.js';
+import {examples} from '../fixtures/personas.js';
 import {validatePersona,compilePersona,boundedHistory,compactMemory} from '../src/persona.js';
 import {parseSSE,extractDelta} from '../src/inference.js';
 test('both personas valid and distinct',()=>{for(let c of examples)assert.equal(validatePersona(c.persona),c.persona);assert.notEqual(compilePersona(examples[0].persona),compilePersona(examples[1].persona))});

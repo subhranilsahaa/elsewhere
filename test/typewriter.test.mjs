@@ -1,0 +1,7 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createTypewriter} from '../public/typewriter.js';
+function clock(){let next=0;const timers=new Map();return {setTimer(fn){const id=++next;timers.set(id,fn);return id},clearTimer(id){timers.delete(id)},tick(){const [id,fn]=timers.entries().next().value||[];if(fn){timers.delete(id);fn()}},get count(){return timers.size}}}
+test('a streamed chunk is revealed letter by letter, preserving Unicode and order',async()=>{const c=clock(),seen=[];const t=createTypewriter({onText:x=>seen.push(x),setTimer:c.setTimer,clearTimer:c.clearTimer});t.append('Hi');t.append(' 🌙');const finished=t.finish();assert.deepEqual(seen,[]);c.tick();assert.deepEqual(seen,['H']);while(c.count)c.tick();assert.equal(await finished,'Hi 🌙');assert.deepEqual(seen,['H','Hi','Hi ','Hi 🌙'])});
+test('stop cancels the queue without revealing buffered letters',async()=>{const c=clock(),seen=[];const t=createTypewriter({onText:x=>seen.push(x),setTimer:c.setTimer,clearTimer:c.clearTimer});t.append('hello');c.tick();const finished=t.finish();assert.equal(t.stop(),'h');assert.equal(await finished,'h');assert.equal(c.count,0);t.append('x');assert.deepEqual(seen,['h'])});
+test('reduced-motion reveals incoming stream chunks immediately',async()=>{const seen=[];const t=createTypewriter({onText:x=>seen.push(x),reducedMotion:true});t.append('Hi');t.append(' there');assert.equal(await t.finish(),'Hi there');assert.deepEqual(seen,['Hi','Hi there'])});

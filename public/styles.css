@@ -3,3 +3,85 @@
 
 @media(min-width:651px){.btn.mobile-menu{display:none}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .portrait.has-photo{background-position:left 20%}.portrait.has-photo.gayman{background-position:right 20%}
+
+/* Explicit app viewport: mobile keyboards shrink only the messages, not the document. */
+:root{--viewport-height:100dvh;--viewport-top:0px;--safe-bottom:env(safe-area-inset-bottom,0px)}
+html.chat-view,html.chat-view body,html.chat-view #app{height:100%;min-height:0;overflow:hidden;overscroll-behavior:none}
+.chat-view .app-shell{position:fixed;top:var(--viewport-top);left:0;right:0;height:var(--viewport-height);min-height:0;overflow:hidden;grid-template-rows:minmax(0,1fr)}
+.chat-view .main{height:100%;min-height:0;overflow:hidden}
+.chat-view .sidebar{height:100%;min-height:0}
+.chat-view .topbar{position:relative;flex:none}
+.chat-view .chat-page{height:auto;min-height:0;flex:1;overflow:hidden}
+.chat-heading,.composer-wrap{flex:none}
+.chat-scroll{min-height:0;overscroll-behavior-y:contain;scroll-behavior:auto;overflow-x:hidden}
+.msg-body{min-width:0;max-width:min(82%,680px)}
+.msg-bubble{overflow-wrap:anywhere}
+.composer-wrap{padding-bottom:calc(15px + var(--safe-bottom));background:var(--bg)}
+.composer{align-items:flex-end;gap:8px}
+.composer textarea{min-height:44px;height:44px;max-height:128px;padding:10px 12px;overflow-y:auto;field-sizing:fixed}
+.send{flex:0 0 44px;margin:0}
+.chat-menu{display:none}
+.drawer-backdrop{display:none}
+.login-shell{min-height:100dvh;display:grid;place-items:center;position:relative;padding:86px 20px 36px;background:radial-gradient(ellipse at 50% 15%,#3335,transparent 56%),var(--bg)}
+.login-brand{position:absolute;top:24px;left:clamp(18px,5vw,56px);padding:4px;font-size:24px}
+.login-brand span:last-child{color:#888}
+.login-card{width:min(100%,440px);padding:34px;border:1px solid #ffffff24;background:linear-gradient(145deg,#1f1f1fe6,#151515e6);border-radius:28px;box-shadow:0 24px 80px #0005;backdrop-filter:blur(18px)}
+.login-icon{font-size:27px;width:54px;height:54px;border:1px solid #fff2;background:#ffffff08;border-radius:17px;display:grid;place-items:center;margin-bottom:20px}
+.login-card h1{font-size:32px;line-height:1.15;margin-bottom:9px}
+.login-card>p{color:var(--muted);font-size:14px;margin-bottom:25px}
+.login-card .field{margin-bottom:16px}
+.login-card input{height:51px;width:100%;font-size:16px}
+.login-submit{width:100%;height:48px}
+.login-back{display:inline-block;color:var(--muted);font-size:13px;margin-top:23px}
+.login-back:hover{color:var(--text)}
+.empty p{margin:12px 0 18px}
+.admin-row span{min-width:0;overflow-wrap:anywhere}
+.panel,.admin-grid,.form-grid{min-width:0}
+@media(max-width:650px){
+ .chat-view .topbar{display:none}
+ .chat-view .sidebar{height:100%;top:0;bottom:auto}
+ .chat-heading{min-height:58px;padding:8px 12px;gap:8px;background:#111;position:relative}
+ .chat-heading .chat-id{gap:8px;min-width:0;flex:1}
+ .chat-id h2{font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .chat-id>div:last-child{min-width:0}
+ .chat-id p{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .chat-heading .avatar{width:35px;height:35px;border-radius:11px}
+ .chat-heading .btn.small{font-size:11px;padding:8px 10px;flex-shrink:0}
+ .btn.chat-menu{display:inline-flex;font-size:18px;padding:7px 8px;min-width:32px}
+ .drawer-backdrop{display:block;position:fixed;inset:0;background:#0009;z-index:19;border-radius:0}
+ .chat-view .drawer-backdrop{position:absolute}
+ .chat-scroll{padding:16px 11px 10px}
+ .chat-log{gap:18px}
+ .message{gap:8px;min-width:0}
+ .message .avatar{width:28px;height:28px;flex:0 0 28px;border-radius:10px}
+ .message .msg-body{max-width:calc(100% - 36px)}
+ .message.user .msg-body{max-width:84%}
+ .message .msg-bubble{font-size:15px;line-height:1.58;padding:10px 13px}
+ .msg-meta{font-size:11px;margin-bottom:4px}
+ .composer-wrap{padding:6px 10px calc(8px + var(--safe-bottom));border-top:1px solid #ffffff0d}
+ .composer{border-radius:19px;gap:6px;padding:6px;box-shadow:none}
+ .composer textarea{min-height:42px;font-size:16px;line-height:1.45;padding:9px 10px}
+ .send{width:42px;height:42px;flex-basis:42px;border-radius:13px;font-size:22px}
+ .footnote{display:none}
+ .keyboard-open .composer-wrap{padding-bottom:6px}
+ .topbar{gap:8px;padding:0 12px}
+ .breadcrumb{gap:6px;min-width:0}
+ .breadcrumb>span:not(:last-child){display:none}
+ .top-actions{gap:6px;flex-wrap:wrap}
+ .top-actions .btn{padding:8px 10px;font-size:11px}
+ .page{padding:20px 13px}
+ .hero{min-height:280px}
+ .hero h1{font-size:clamp(38px,11vw,50px)}
+ .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .char-body{padding:11px}
+ .char-actions{flex-direction:column}
+ .char-actions .btn{width:100%;min-width:0}
+ .char-title h3{overflow-wrap:anywhere}
+ .panel{overflow-wrap:anywhere}
+ .panel input[type=file]{max-width:100%}
+ .field textarea.code{width:100%;font-size:13px}
+ .login-card{padding:25px;border-radius:24px}
+ .modal{max-height:calc(var(--viewport-height) - 30px);padding:18px}
+ #toast{bottom:calc(12px + var(--safe-bottom));left:12px;right:12px;padding:12px 14px}
+}
+@media(max-width:360px){.cards{grid-template-columns:1fr}.chat-heading .chat-id p{font-size:10px}.chat-heading .btn.small{padding:7px}}
