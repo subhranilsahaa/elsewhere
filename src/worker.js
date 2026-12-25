@@ -1,0 +1,1 @@
+export default {async fetch(request,env){const path=new URL(request.url).pathname;if(path==='/api/status')return Response.json({database:false,inference:false,admin:false});if(path.startsWith('/api/'))return Response.json({error:'Demo mode: backend not configured'},{status:503});return env.ASSETS.fetch(request)}};
