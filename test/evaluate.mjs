@@ -1,0 +1,11 @@
+/* Run with BASE_URL and ADMIN_KEY set in the environment; uses real inference quota. */
+import fs from 'node:fs/promises';
+const origin=process.env.BASE_URL?.replace(/\/$/,'');const key=process.env.ADMIN_KEY;
+if(!origin||!key)throw Error('Set BASE_URL and ADMIN_KEY in the environment');
+let jar={};async function api(path,body){let r=await fetch(origin+'/api'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','Origin':origin,'Cookie':Object.entries(jar).map(([k,v])=>k+'='+v).join('; ')},body:body?JSON.stringify(body):undefined});for(let h of r.headers.getSetCookie()){let [k,v]=h.split(';')[0].split('=');jar[k]=v}let j=await r.json();if(!r.ok)throw Error(j.error);return j}
+const scenarios=['Hello. Who are you?','I disagree with your plan.','I feel overwhelmed and need someone to listen.','I decide to leave the scene abruptly.','A stranger appears carrying a mysterious note. What do you do?','Tell me something about the neighborhood you protect.','I make an unexpected choice: I refuse your help.'];
+await api('/status');await api('/admin/login',{key});const results=[];
+const characterId=process.env.CHARACTER_ID||'batman';
+for(let variant of ['A','B','C']){for(let prompt of scenarios){try{let row=await api('/admin/evaluate',{characterId,variant,messages:[{role:'user',content:prompt}]});results.push({variant,prompt,...row});console.log(variant,prompt.slice(0,30),row.latencyMs+'ms')}catch(e){results.push({variant,prompt,error:e.message});console.error(e.message);break}}}
+if(process.argv.includes('--drift')){let messages=[];for(let turn=0;turn<32;turn++){const prompt=turn===0?'My fictional alias is Rowan. I am searching for a missing notebook, never assume my actions.':turn===31?'What is my alias and what have we been searching for?':scenarios[turn%scenarios.length];messages.push({role:'user',content:prompt});try{let row=await api('/admin/evaluate',{characterId,variant:'C',messages});messages.push({role:'assistant',content:row.reply});results.push({variant:'C',turn:turn+1,prompt,...row})}catch(e){results.push({variant:'C',turn:turn+1,error:e.message});break}}}
+await fs.writeFile('evaluation.json',JSON.stringify(results,null,2));console.log('Evaluate fidelity, autonomy, distinctiveness, narrative quality, latency and estimated tokens manually from actual outputs in evaluation.json.');

@@ -1,0 +1,9 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {examples} from '../public/personas.js';
+import {validatePersona,compilePersona,boundedHistory,compactMemory} from '../src/persona.js';
+import {parseSSE,extractDelta} from '../src/inference.js';
+test('both personas valid and distinct',()=>{for(let c of examples)assert.equal(validatePersona(c.persona),c.persona);assert.notEqual(compilePersona(examples[0].persona),compilePersona(examples[1].persona))});
+test('reject invalid schema and malformed precedents',()=>{assert.throws(()=>validatePersona({...examples[0].persona,schema_version:2}));assert.throws(()=>validatePersona({...examples[0].persona,precedents:[{tags:'a'}]}))});
+test('compiled variants and retrieval',()=>{const p=examples[0].persona;const a=compilePersona(p,{variant:'A'}),b=compilePersona(p,{variant:'B'}),c=compilePersona(p,{input:'danger'});assert.ok(a.length<b.length&&b.length<c.length);assert.match(c,/civilian safety/);assert.match(c,/Never decide/);assert.ok(c.length<=8500)});
+test('history and memory bounded',()=>{const history=Array.from({length:40},(_,i)=>({role:i%2?'user':'assistant',content:'x'.repeat(1600)}));assert.ok(boundedHistory(history).reduce((sum,x)=>sum+x.content.length,0)<=12000);assert.ok(compactMemory('',history).length<=2200)});
+test('SSE handles split chunks, excludes reasoning',async()=>{const chunks=['data: {"choices":[{"delta":{"reasoning_content":"hidden"}}]}\n\ndata: {"cho','ices":[{"delta":{"content":"Hello"}}]}\n\ndata: [DONE]\n\n'];const stream=new ReadableStream({start(c){for(let s of chunks)c.enqueue(new TextEncoder().encode(s));c.close()}});let out='';for await(let part of parseSSE(stream))out+=part;assert.equal(out,'Hello');assert.equal(extractDelta({response:'yes'}),'yes')});
