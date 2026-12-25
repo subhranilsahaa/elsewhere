@@ -1,4 +1,5 @@
-// A single authenticated outbound agent, one job at a time. No prompts or tokens are stored in the object.
+// One authenticated outbound agent and one inference job at a time.
+import {issueCode,exchangeCode,revokeDevice,hash,equalDigest} from './pairing.js';
 const enc=new TextEncoder();
 const packet=obj=>enc.encode('data: '+JSON.stringify(obj)+'\n\n');
 const reply=(obj,status=200)=>Response.json(obj,{status,headers:{'Cache-Control':'no-store'}});
@@ -6,6 +7,19 @@ export class LocalBridge {
  constructor(ctx,env){this.ctx=ctx;this.env=env;this.job=null}
  socket(){return this.ctx.getWebSockets('agent').find(ws=>ws.readyState===1)}
  status(){const ws=this.socket(),meta=ws?.deserializeAttachment?.();return {online:!!ws&&!!meta?.model,busy:!!this.job,model:meta?.model||null}}
+ async configuration(){
+  const storage=this.ctx.storage,device=await storage.get('device'),pending=await storage.get('pairing'),mode=await storage.get('mode'),legacyDisabled=await storage.get('legacyDisabled');
+  return {...this.status(),paired:!!device||(!legacyDisabled&&this.env.LOCAL_BRIDGE_KEY?.length>=32),pairedAt:device?.pairedAt||null,pendingUntil:pending?.expiresAt>Date.now()&&pending.attempts<8?pending.expiresAt:null,mode:mode||null};
+ }
+ async authorized(req){
+  const authorization=req.headers.get('Authorization')||'';
+  if(!authorization.startsWith('Bearer ')||authorization.length>520)return false;
+  const digest=await hash(authorization.slice(7)),device=await this.ctx.storage.get('device');
+  if(device&&equalDigest(device.digest,digest))return true;
+  const legacyDisabled=await this.ctx.storage.get('legacyDisabled'),key=this.env.LOCAL_BRIDGE_KEY;
+  return !legacyDisabled&&typeof key==='string'&&key.length>=32&&equalDigest(await hash(key),digest);
+ }
+ disconnectAll(){if(this.job)this.finish('Local laptop disconnected by admin.',true);for(const ws of this.ctx.getWebSockets('agent'))try{ws.close(1000,'Pairing changed')}catch{}}
  finish(error=null,notify=false){
   const job=this.job;if(!job)return;this.job=null;clearTimeout(job.timer);
   if(notify)try{job.socket.send(JSON.stringify({type:'cancel',id:job.id}))}catch{}
@@ -13,8 +27,19 @@ export class LocalBridge {
  }
  async fetch(req){
   const path=new URL(req.url).pathname;
-  if(path==='/status')return reply(this.status());
+  if(path==='/status')return reply(await this.configuration());
+  // These routes are private Durable Object RPCs; the Worker authenticates admin actions.
+  if(path==='/pair/issue'&&req.method==='POST')return reply(await issueCode(this.ctx.storage));
+  if(path==='/pair/exchange'&&req.method==='POST'){
+   let data;try{data=await req.json()}catch{return reply({error:'Invalid request'},400)}
+   const result=await exchangeCode(this.ctx.storage,data?.code);
+   if(result.status!==200)return reply({error:result.error},result.status);
+   this.disconnectAll();return reply({token:result.token});
+  }
+  if(path==='/pair/revoke'&&req.method==='POST'){await revokeDevice(this.ctx.storage);this.disconnectAll();return reply(await this.configuration())}
+  if(path==='/mode'&&req.method==='POST'){let data;try{data=await req.json()}catch{return reply({error:'Invalid request'},400)}if(!['cloud','local','auto'].includes(data?.mode))return reply({error:'Invalid provider mode'},400);await this.ctx.storage.put('mode',data.mode);return reply(await this.configuration())}
   if(path==='/connect'){
+   if(!await this.authorized(req))return reply({error:'Laptop authorization required. Pair again in Admin Studio.'},401);
    if(req.headers.get('Upgrade')?.toLowerCase()!=='websocket')return reply({error:'WebSocket required'},426);
    if(this.job)return reply({error:'Local agent is busy'},409);
    for(const existing of this.ctx.getWebSockets('agent'))try{existing.close(1000,'Replaced by reconnect')}catch{}
@@ -48,6 +73,7 @@ export class LocalBridge {
  webSocketMessage(ws,raw){
   if(typeof raw!=='string'||raw.length>32000)return;
   let d;try{d=JSON.parse(raw)}catch{return}
+  if(this.socket()!==ws)return;
   if(d.type==='hello'&&typeof d.model==='string'&&d.model.trim()){ws.serializeAttachment({model:d.model.trim().slice(0,120)});return}
   const job=this.job;if(!job||job.socket!==ws||job.id!==d.id)return;
   if(d.type==='delta'&&typeof d.text==='string'){
@@ -61,7 +87,7 @@ export class LocalBridge {
 }
 export function bridgeStub(env){return env.LOCAL_BRIDGE?.get(env.LOCAL_BRIDGE.idFromName('elsewhere-local-v1'))}
 export async function localStatus(env){
- if(!env.LOCAL_BRIDGE_KEY||env.LOCAL_BRIDGE_KEY.length<32||!env.LOCAL_BRIDGE)return {online:false,busy:false,model:null};
- try{const res=await bridgeStub(env).fetch('http://local-bridge/status');return await res.json()}catch{return {online:false,busy:false,model:null}}
+ if(!env.LOCAL_BRIDGE)return {online:false,busy:false,model:null,paired:false,mode:null};
+ try{const res=await bridgeStub(env).fetch('http://local-bridge/status');return await res.json()}catch{return {online:false,busy:false,model:null,paired:false,mode:null}}
 }
-export function inferenceMode(env){return ['cloud','local','auto'].includes(env.INFERENCE_MODE)?env.INFERENCE_MODE:(env.LOCAL_BRIDGE_KEY?.length>=32?'auto':'cloud')}
+export function inferenceMode(env,local={}){return ['cloud','local','auto'].includes(local.mode)?local.mode:['cloud','local','auto'].includes(env.INFERENCE_MODE)?env.INFERENCE_MODE:(env.LOCAL_BRIDGE_KEY?.length>=32?'auto':'cloud')}

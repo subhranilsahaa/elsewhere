@@ -24,4 +24,4 @@ The admin Evaluation Lab exposes quick (3-request), seven-scenario (21-request),
 See [EVALUATION.md](EVALUATION.md) for observed results from the deployed comparison and 32-turn memory experiment, including the final recall answer, measured latencies, prompt improvements and caveats. The app's global prototype limit resets at midnight UTC.
 
 ## Optional laptop inference
-See [local/README.md](local/README.md) for Windows setup (LM Studio or llama.cpp), the authenticated outbound bridge, provider switching, and hardware recommendations. Local inference is disabled until you configure a distinct LOCAL_BRIDGE_KEY. No public port or tunnel is needed. Current cloud mode is preserved when the bridge is disabled.
+See [local/README.md](local/README.md) for Windows setup (LM Studio or llama.cpp), the authenticated outbound bridge, provider switching, and hardware recommendations. Pair the laptop in Admin Studio using a one-time code and the downloadable Windows connector. No Cloudflare secret setup is required. No public port or tunnel is needed. Current cloud mode is preserved when the bridge is disabled.
