@@ -4,7 +4,38 @@
   "workers_dev": true,
   "preview_urls": false,
   "compatibility_date": "2026-12-01",
-  "assets": {"directory": "./public", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/admin", "/admin/*", "/personas.js"]},
-  "ai": {"binding": "AI"},
-  "observability": {"enabled": true}
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*",
+      "/admin",
+      "/admin/*",
+      "/personas.js"
+    ]
+  },
+  "ai": {
+    "binding": "AI"
+  },
+  "observability": {
+    "enabled": true
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "LOCAL_BRIDGE",
+        "class_name": "LocalBridge"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "local-bridge-v1",
+      "new_sqlite_classes": [
+        "LocalBridge"
+      ]
+    }
+  ],
+  "keep_vars": true
 }

@@ -22,3 +22,6 @@ Run `npm test` for schema/compiler, bounded context and SSE tests. For live qual
 The admin Evaluation Lab exposes quick (3-request), seven-scenario (21-request), and 32-turn continuity experiments with exportable actual transcripts. It shares the project's daily inference cap; check provider usage before large runs. Private test chats snapshot the unsaved persona without altering the active persona of an existing character. New unsaved characters are saved as drafts before private testing. A private test version is marked in provenance. For local browser regression tests, install the Playwright browser with `npx playwright install chromium`, then run `npm run test:ui`; optionally set CHROMIUM_PATH.
 
 See [EVALUATION.md](EVALUATION.md) for observed results from the deployed comparison and 32-turn memory experiment, including the final recall answer, measured latencies, prompt improvements and caveats. The app's global prototype limit resets at midnight UTC.
+
+## Optional laptop inference
+See [local/README.md](local/README.md) for Windows setup (LM Studio or llama.cpp), the authenticated outbound bridge, provider switching, and hardware recommendations. Local inference is disabled until you configure a distinct LOCAL_BRIDGE_KEY. No public port or tunnel is needed. Current cloud mode is preserved when the bridge is disabled.
