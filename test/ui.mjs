@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process';
 import {mkdir} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 const proc=spawn(process.execPath,['dev.mjs'],{stdio:'inherit',env:{...process.env,PORT:'4174'}});
-const browser=await chromium.launch({headless:true,executablePath:'/usr/bin/chromium',args:['--no-sandbox']});
+const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
 try {
 await new Promise(r=>setTimeout(r,450));
 await mkdir('test-output',{recursive:true});

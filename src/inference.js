@@ -10,10 +10,10 @@ export async function* parseSSE(stream){
  try{while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});const lines=buffer.split('\n');buffer=lines.pop();for(let line of lines){line=line.trim();if(!line.startsWith('data:'))continue;const data=line.slice(5).trim();if(data==='[DONE]')return;const payload=JSON.parse(data);if(payload.error)throw new Error('Inference service error');const delta=extractDelta(payload);if(delta)yield delta}}}
  finally{try{await reader.cancel()}catch{}reader.releaseLock()}
 }
-export async function* infer(env,messages,signal){
+export async function* infer(env,messages,signal,options={}){
  if(!env.AI)throw Error('Inference is not configured.');
  const model=env.QWEN_MODEL||MODEL;
- const params={messages,stream:true,max_completion_tokens:700,temperature:0.75,top_p:0.9,reasoning_effort:'low',store:false};
+ const params={messages,stream:true,max_completion_tokens:options.maxTokens||700,temperature:0.75,top_p:0.9,reasoning_effort:'low',store:false};
  const stream=await env.AI.run(model,params);
  if(stream?.getReader){for await(const delta of parseSSE(stream)){if(signal?.aborted)break;yield delta}}
  else {const delta=extractDelta(stream);if(delta&&!signal?.aborted)yield delta}

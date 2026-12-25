@@ -27,9 +27,16 @@ export function compilePersona(p,{variant='C',input='',memory=''}={}){
  return sections.filter(x=>!x.endsWith(': ')).join('\n').slice(0,8500);
 }
 export function compactMemory(previous,olderMessages){
- const prefix=maxText(previous,2200);
- const lines=olderMessages.filter(x=>x.role==='user'||x.role==='assistant').map(x=>(x.role==='user'?'Participant':'Character')+': '+maxText(x.content,240));
- return [prefix,...lines].filter(Boolean).join('\n').slice(-2200);
+ const prior=maxText(previous,2200);
+ const delimiter='\nRecent scene extracts:\n';
+ const before=prior.startsWith('Participant anchors:\n')?prior.split(delimiter)[0].replace('Participant anchors:\n',''):'';
+ const anchors=before.split('\n').filter(Boolean);
+ for(const m of olderMessages){if(m.role==='user'&&/\b(?:my (?:name|alias|goal)|i am (?:looking|searching|called)|i(?:’|')m (?:looking|searching|called)|remember that|we (?:are|were) looking|do not assume)\b/i.test(m.content)){const fact='Participant: '+maxText(m.content,240);if(!anchors.includes(fact)&&anchors.length<5)anchors.push(fact)}}
+ const lines=olderMessages.filter(x=>x.role==='user'||x.role==='assistant').map(x=>(x.role==='user'?'Participant':'Character')+': '+maxText(x.content,220));
+ const previousScene=prior.includes(delimiter)?prior.split(delimiter).slice(1).join(delimiter):prior;
+ const anchorBlock=anchors.length?'Participant anchors:\n'+anchors.join('\n'):'';
+ const budget=Math.max(300,2200-anchorBlock.length-delimiter.length);
+ return (anchorBlock+delimiter+[previousScene,...lines].filter(Boolean).join('\n').slice(-budget)).slice(0,2200);
 }
 export function boundedHistory(messages,budget=12000){
  let used=0,result=[];
