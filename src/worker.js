@@ -1,4 +1,4 @@
-import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat} from './accounts.js';
+import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,createAccount,setSuspension,deleteAccount,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat} from './accounts.js';
 import {neon} from '@neondatabase/serverless';
 import {validatePersona,compilePersona,boundedHistory,compactMemory} from './persona.js';
 import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GroqError} from './inference.js';
@@ -98,12 +98,28 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
  if(path==='/admin/logout'&&method==='POST')return json({ok:true},200,{'Set-Cookie':cookie('elsewhere_admin','',0)});
  if(path.startsWith('/admin/')&&!admin)fail(403,'Admin access required');
  if(path==='/admin/accounts'&&method==='GET'){
-  const rows=await sql`SELECT username,must_change_password,updated_at FROM app_users ORDER BY username`;
-  return json({accounts:rows.map(r=>({username:r.username,mustChange:r.must_change_password,updatedAt:r.updated_at}))});
+  const rows=await sql`SELECT username,must_change_password,suspended,updated_at FROM app_users ORDER BY username`;
+  return json({accounts:rows.map(r=>({username:r.username,mustChange:r.must_change_password,suspended:r.suspended,updatedAt:r.updated_at}))});
+ }
+ if(path==='/admin/accounts/create'&&method==='POST'){
+  await rate(sql,'account-admin:'+guest,20,600);const b=await body(req),user=normalizeUsername(b?.username);
+  if(!validUsername(user)||!validNewPassword(b?.password))fail(400,'Use a username of 3–40 letters, numbers or underscores and a password of at least 12 characters (at most 72 UTF-8 bytes).');
+  const result=await createAccount(sql,user,b.password);if(!result)fail(409,'Username already exists');return json({account:result},201);
  }
  if(path==='/admin/accounts/reset'&&method==='POST'){
-  await rate(sql,'account-reset:'+guest,8,600);const b=await body(req),user=normalizeUsername(b?.username);
-  const result=await resetPassword(sql,user);if(!result)fail(404,'Account not found');return json(result);
+  await rate(sql,'account-admin:'+guest,20,600);const b=await body(req),user=normalizeUsername(b?.username);
+  if(!validUsername(user)||(b.password!==undefined&&!validNewPassword(b.password)))fail(400,'Invalid username or password. Use at least 12 characters (at most 72 UTF-8 bytes).');
+  const result=await resetPassword(sql,user,b.password);if(!result)fail(404,'Account not found');return json(result);
+ }
+ if(path==='/admin/accounts/suspend'&&method==='POST'){
+  await rate(sql,'account-admin:'+guest,20,600);const b=await body(req),user=normalizeUsername(b?.username);
+  if(!validUsername(user)||typeof b.suspended!=='boolean')fail(400,'Invalid account or suspension state');
+  const result=await setSuspension(sql,user,b.suspended);if(!result)fail(404,'Account not found');return json({account:result});
+ }
+ if(path==='/admin/accounts/delete'&&method==='POST'){
+  await rate(sql,'account-admin:'+guest,20,600);const b=await body(req),user=normalizeUsername(b?.username);
+  if(!validUsername(user)||b.confirmation!==user)fail(400,'Type the exact username to confirm permanent deletion.');
+  const result=await deleteAccount(sql,user,b.confirmation);if(!result)fail(404,'Account not found');return json({ok:true,deletedConversations:result.deleted_conversations});
  }
  if((path==='/conversations'||path.startsWith('/conversations/'))&&!canChat(account,admin))fail(account?403:401,account?'Change your temporary password to continue.':'Sign in to access conversations.');
 
