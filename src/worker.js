@@ -1,4 +1,4 @@
-import {validateAvatar} from '../public/avatar-data.js';
+import {validateAvatar,customAvatarSource} from '../public/avatar-data.js';
 import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,createAccount,setSuspension,deleteAccount,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat} from './accounts.js';
 import {neon} from '@neondatabase/serverless';
 import {validatePersona,compilePersona,boundedHistory,compactMemory} from './persona.js';
@@ -33,7 +33,7 @@ async function adminAuth(req,env,owner){let [exp,sig]=(cookies(req).elsewhere_ad
 async function adminCookie(env,owner){const exp=Date.now()+8*3600*1000;return cookie('elsewhere_admin',exp+'.'+await sign(env.SESSION_SECRET,'admin:'+owner+':'+exp+':'+await sign(env.SESSION_SECRET,env.ADMIN_KEY)),8*3600)}
 function immutableResponse(response,headers){const h=new Headers(response.headers);for(const [k,v] of Object.entries(headers))if(v)h.append(k,v);return new Response(response.body,{status:response.status,headers:h})}
 async function body(req,max=120000){if(Number(req.headers.get('Content-Length')||0)>max)fail(413,'Request too large');const raw=await req.text();if(raw.length>max)fail(413,'Request too large');try{return JSON.parse(raw)}catch{fail(400,'Invalid JSON')}}
-const publicChar=r=>({id:r.id,slug:r.slug,name:r.display_name,universe:r.universe,description:r.description,tag:r.tag,avatar:r.avatar,visibility:r.visibility,version:Number(r.version||0)});
+const publicChar=r=>({id:r.id,slug:r.slug,name:r.display_name,universe:r.universe,description:r.description,tag:r.tag,avatar:customAvatarSource(r.avatar),visibility:r.visibility,version:Number(r.version||0)});
 const adminChar=r=>({...publicChar(r),persona:r.persona});
 const conversation=(r,msgs=[])=>({id:r.id,characterId:r.character_id,name:r.display_name,personaVersion:Number(r.version),test:r.private_test,updated:new Date(r.updated_at).getTime(),messages:msgs.map(m=>({role:m.role,content:m.content}))});
 async function rate(sql,key,limit,seconds){const bucket=key+':'+Math.floor(Date.now()/(seconds*1000));let rows=await sql`INSERT INTO rate_limits(bucket,count,expires_at) VALUES (${bucket},1,now()+(${seconds}::int*interval '1 second')) ON CONFLICT(bucket) DO UPDATE SET count=rate_limits.count+1 RETURNING count`;if(rows[0].count>limit)fail(429,'Rate limit reached. Please try again later.')}

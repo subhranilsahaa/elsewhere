@@ -1,5 +1,6 @@
 // Read-only admin history. Every query is scoped to registered account ownership.
 // Never return password hashes, session tokens, guest conversations, or private admin test chats.
+import {customAvatarSource} from '../public/avatar-data.js';
 import {transcriptResponse} from './transcripts.js';
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE=50, MESSAGE_PAGE=100;
@@ -7,7 +8,7 @@ const notFound=()=>({status:404,data:{error:'Conversation history not found'}});
 const ok=data=>({status:200,data});
 const count=x=>Number(x)||0;
 const account=row=>({id:row.id,username:row.username,suspended:!!row.suspended});
-const bot=row=>({id:row.id,name:row.display_name,avatar:row.avatar||'',universe:row.universe||''});
+const bot=row=>({id:row.id,name:row.display_name,avatar:customAvatarSource(row.avatar),universe:row.universe||''});
 const listPage=(rows,offset,mapper)=>({items:rows.slice(0,PAGE).map(mapper),nextOffset:rows.length>PAGE?offset+PAGE:null});
 function parts(path){
  if(path==='/admin/history/users')return [];

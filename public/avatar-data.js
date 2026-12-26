@@ -3,7 +3,8 @@ export const MAX_AVATAR_BYTES=32000;
 export const MAX_AVATAR_SIDE=384;
 export const MAX_AVATAR_SOURCE_BYTES=12*1024*1024;
 const prefix='data:image/jpeg;base64,';
-const preset=new Set(['','batman','gayman']);
+// Legacy client values are treated as no avatar. Only uploads are displayed.
+const legacy=new Set(['','batman','gayman']);
 const encodedLimit=4*Math.ceil(MAX_AVATAR_BYTES/3);
 export function customAvatarSource(value){
  if(typeof value!=='string'||!value.startsWith(prefix)||value.length>prefix.length+encodedLimit)return '';
@@ -27,13 +28,13 @@ function jpegDimensions(data){
 }
 export function validateAvatar(value){
  if(value==null)return '';
- if(preset.has(value))return value;
+ if(legacy.has(value))return '';
  const src=customAvatarSource(value);
- if(!src)throw new Error('Use a preset or a compressed JPEG avatar.');
+ if(!src)throw new Error('Use a compressed JPEG avatar or the default initial.');
  let data;try{data=atob(src.slice(prefix.length))}catch{throw new Error('Invalid avatar image.')}
  if(data.length>MAX_AVATAR_BYTES)throw new Error('Avatar must be 32 KB or smaller.');
  const size=jpegDimensions(data);
- if(!size||size.width<1||size.height<1||size.width>MAX_AVATAR_SIDE||size.height>MAX_AVATAR_SIDE||size.width!==size.height)throw new Error('Avatar must be a square JPEG up to 384 × 384 pixels.');
+ if(!size||size.width<1||size.height<1||size.width>MAX_AVATAR_SIDE||size.height>MAX_AVATAR_SIDE)throw new Error('Avatar must be a JPEG up to 384 × 384 pixels.');
  return src;
 }
 export async function prepareAvatar(file){
@@ -48,11 +49,13 @@ export async function prepareAvatar(file){
  try{
   const width=bitmap.naturalWidth||bitmap.width,height=bitmap.naturalHeight||bitmap.height;
   if(!width||!height||width*height>64000000)throw new Error('Choose a smaller image.');
-  const side=Math.min(width,height),canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
   if(!ctx)throw new Error('Image compression is unavailable in this browser.');
   for(const n of [MAX_AVATAR_SIDE,320,256,192]){
-   canvas.width=canvas.height=n;ctx.fillStyle='#181818';ctx.fillRect(0,0,n,n);
-   ctx.drawImage(bitmap,(width-side)/2,(height-side)/2,side,side,0,0,n,n);
+   const scale=Math.min(1,n/Math.max(width,height));
+   canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+   ctx.fillStyle='#181818';ctx.fillRect(0,0,canvas.width,canvas.height);
+   ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
    for(const q of [.9,.78,.65,.5]){
     const encoded=canvas.toDataURL('image/jpeg',q);
     if(encoded.length<=prefix.length+encodedLimit){try{return validateAvatar(encoded)}catch{}}

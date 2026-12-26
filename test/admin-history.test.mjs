@@ -27,7 +27,7 @@ test('user directory returns all profiles including zero chats, without password
 test('recent bots are scoped to requested account, and chat list uses same account and bot',async()=>{
  let f=fake([[user],[{...bot,chat_count:'2',last_used:'2026-12-26'}]]);
  let r=await read(f.sql,root+'/'+U+'/bots');
- assert.deepEqual(r.data.items[0],{id:'batman',name:'Batman',universe:'Gotham',avatar:'batman',chatCount:2,lastUsed:'2026-12-26'});
+ assert.deepEqual(r.data.items[0],{id:'batman',name:'Batman',universe:'Gotham',avatar:'',chatCount:2,lastUsed:'2026-12-26'});
  assert.match(f.queries[1].text,/cv.owner_id=\? AND NOT cv.private_test/);assert.equal(f.queries[1].params[0],U);
  const chats=Array.from({length:51},(_,i)=>({id:C,created_at:'2026-12-26',updated_at:'2026-12-26',version:'1',title:'Sample '+i,preview:'Reply'}));
  f=fake([[user],[bot],chats]);
