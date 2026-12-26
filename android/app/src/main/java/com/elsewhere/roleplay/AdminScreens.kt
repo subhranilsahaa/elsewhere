@@ -41,7 +41,7 @@ import org.json.JSONObject
                     Text("Manage characters, providers and account access.",color=Muted,fontSize=13.sp)
                     PanelCard(Modifier.fillMaxWidth()){
                         Text("Inference providers",fontSize=16.sp,fontWeight=FontWeight.SemiBold)
-                        Text("${state.status?.gemini.orEmpty()} → Flash-Lite → GPT → Qwen → Cloudflare",color=Muted,fontSize=12.sp)
+                        Text("GPT → ${state.status?.gemini.orEmpty()} → Flash-Lite → Qwen → Cloudflare",color=Muted,fontSize=12.sp)
                         Ghost("Manage providers & laptop",{vm.navigate(Page.PROVIDERS)})
                     }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
@@ -187,7 +187,7 @@ import org.json.JSONObject
     var selected by remember{mutableStateOf("Live route")}
     val scope=rememberCoroutineScope()
     LaunchedEffect(Unit){
-        runCatching{vm.api.json("/admin/providers").objects("choices")}.onSuccess{models=it}
+        runCatching{vm.api.json("/admin/providers").objects("choices")}.onSuccess{groups->models=groups.flatMap { group -> val ids=group.optJSONArray("models"); (0 until (ids?.length() ?: 0)).map { index -> payload("provider" to group.optString("provider"), "model" to ids!!.getString(index), "configured" to group.optBoolean("configured")) } }}
     }
     val choices=listOf("Live route")+models.filter{it.optBoolean("configured")&&it.optString("provider")!="auto"}.map{it.optString("provider")+" · "+it.optString("model")}
     AlertDialog(onDismissRequest={if(!running)dismiss()},title={Text("Evaluation lab")},text={
@@ -363,7 +363,7 @@ private data class HistoryNode(val path:String,val title:String,val level:Int)
                 Selector("",labels[mode]?:mode,labels.values.toList()){choice->vm.runAction{
                     local=vm.api.json("/admin/local/mode","POST",payload("mode" to labels.entries.first{it.value==choice}.key))
                 }}
-                Text("Gemini Helium → Gemini Flash-Lite → GPT → Qwen → Cloudflare",color=Muted)
+                Text("GPT-OSS → Gemini Helium → Gemini Flash-Lite → Qwen → Cloudflare",color=Muted)
                 Text("Gemini: ${state.status?.gemini} → ${state.status?.geminiLite}",fontSize=13.sp,color=Muted)
                 Text("Groq: ${state.status?.groq} → ${state.status?.qwen}",fontSize=13.sp,color=Muted)
                 Text("Cloudflare: ${state.status?.cloud}",fontSize=13.sp,color=Muted)
