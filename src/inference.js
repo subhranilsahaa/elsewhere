@@ -5,7 +5,7 @@ export const GROQ_QWEN_MODEL='qwen/qwen3.8-27b';
 export const GROQ_MODELS=[GROQ_MODEL,'openai/gpt-oss-20b',GROQ_QWEN_MODEL];
 export const CLOUD_MODELS=[MODEL,'@cf/qwen/qwen3.8-27b','@cf/openai/gpt-oss-120b','@cf/meta/llama-3.3-70b-instruct-fp8-fast'];
 export const OPENROUTER_MODELS=['google/gemma-4-31b-it:free','z-ai/glm-5.3-20260816:free'];
-export const GEMINI_MODELS=['gemini-3.8-flash','gemini-helium','gemini-4-hydrogen','gemini-3.5-flash-lite'];
+export const GEMINI_MODELS=['gemini-helium','gemini-3.8-flash','gemini-4-hydrogen','gemini-3.5-flash-lite'];
 const extras={openrouter:OPENROUTER_MODELS,gemini:GEMINI_MODELS};
 export function modelChoices(env,local={}){
  return [{provider:'groq',models:[...new Set([providerModel(env,'groq'),...GROQ_MODELS])],configured:!!env.GROQ_API_KEY},
@@ -60,13 +60,23 @@ export function groqTransport(env,useGateway=true){
 export async function* inferWithFallback(env,messages,signal,choice,options={}){
  let provider=choice.provider;
  while(provider){
-  let started=false;
+  let started=false,firstTimer=null;
+  // Keep the total caller deadline, but allow a slow primary to yield to the next
+  // provider before the first visible token. Explicit evaluation keeps its full deadline.
+  const attempt=new AbortController();
+  const cancel=()=>attempt.abort();
+  if(signal?.aborted)return;
+  signal?.addEventListener('abort',cancel,{once:true});
+  if(!choice.model&&provider==='gemini')firstTimer=setTimeout(()=>attempt.abort(),options.firstTextTimeoutMs??27000);
   try{
    const model=choice.model||providerModel(env,provider,choice.local);
    const transportProvider=provider==='groq-qwen'?'groq':provider;
-   for await(const delta of infer(env,messages,signal,{...options,provider:transportProvider,model})){
+   for await(const delta of infer(env,messages,attempt.signal,{...options,provider:transportProvider,model})){
     if(signal?.aborted)return;
-    if(!started){started=true;yield {provider:transportProvider,model}}
+    if(!started){
+     if(attempt.signal.aborted)throw new Error('Provider timed out before replying.');
+     clearTimeout(firstTimer);started=true;yield {provider:transportProvider,model};
+    }
     yield {delta};
    }
    if(signal?.aborted)return;
@@ -76,7 +86,7 @@ export async function* inferWithFallback(env,messages,signal,choice,options={}){
    if(started||signal?.aborted)throw e;
    provider=await choice.nextProvider();
    if(!provider){if(choice.model)throw e;throw new Error('All available inference providers failed.');}
-  }
+  }finally{clearTimeout(firstTimer);signal?.removeEventListener('abort',cancel);attempt.abort();}
  }
 }
 

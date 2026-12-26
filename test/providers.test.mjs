@@ -147,3 +147,18 @@ test('Gemini 3.8 uses native streaming with low thinking, preserved roles and no
  };
  assert.deepEqual(await collect(infer({GEMINI_API_KEY:'test-key'},messages,undefined,{provider:'gemini',model,fetch})),['Hello']);
 });
+
+test('a slow Gemini first token falls back to GPT without aborting the entire turn',async()=>{
+ const config={...env,GEMINI_API_KEY:'mock-gemini'};
+ const routes=providerPlan(config,'cloud');
+ const choice={provider:routes.shift(),nextProvider:async()=>routes.shift()};
+ let timeoutObserved=false;
+ const fetch=async(url,init)=>{
+  if(url.includes('generativelanguage'))return await new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>{timeoutObserved=true;reject(new Error('aborted'))},{once:true}));
+  return sse('data: {"choices":[{"delta":{"content":"GPT reply."}}]}\n\ndata: [DONE]\n\n');
+ };
+ const caller=new AbortController();
+ const result=await collect(inferWithFallback(config,msg,caller.signal,choice,{fetch,firstTextTimeoutMs:5}));
+ assert.equal(timeoutObserved,true);assert.equal(caller.signal.aborted,false);
+ assert.deepEqual(result,[{provider:'groq',model:GROQ_MODEL},{delta:'GPT reply.'}]);
+});

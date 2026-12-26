@@ -38,7 +38,7 @@
     }
   ],
   "vars": {
-    "GEMINI_MODEL": "gemini-3.8-flash",
+    "GEMINI_MODEL": "gemini-helium",
     "GROQ_MODEL": "openai/gpt-oss-120b",
     "CLOUDFLARE_MODEL": "@cf/google/gemma-4-26b-a4b-it"
   },
