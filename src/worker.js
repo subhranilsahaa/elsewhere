@@ -1,6 +1,7 @@
 import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,createAccount,setSuspension,deleteAccount,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat} from './accounts.js';
 import {neon} from '@neondatabase/serverless';
 import {validatePersona,compilePersona,boundedHistory,compactMemory} from './persona.js';
+import {advanceSceneState,sceneContext,sceneReply,roleplayHistory,roleplayEvents} from './continuity.js';
 import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GroqError} from './inference.js';
 import {DurableObject} from 'cloudflare:workers';
 import {LocalBridge as BridgeCore,bridgeStub,localStatus,inferenceMode} from './local-bridge.js';
@@ -141,7 +142,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
   try{let answer='',transport='direct';for await(const delta of infer(env,[{role:'user',content:'Reply with only OK.'}],controller.signal,{provider:'groq',maxTokens:128,onTransport:t=>transport=t}))answer+=delta;if(!answer.trim())throw new GroqError(0,'returned no text.');return json({ok:true,model:providerModel(env,choice.provider),transport})}catch(e){fail(503,e instanceof GroqError?e.message:controller.signal.aborted?'Groq test timed out.':'Groq returned an invalid stream.')}finally{clearTimeout(timer)}
  }
- if(path==='/admin/evaluate'&&method==='POST'){const b=await body(req);if(!['A','B','C'].includes(b.variant)||!Array.isArray(b.messages)||b.messages.length>64)fail(400,'Invalid evaluation request');await rate(sql,'eval:'+owner,60,86400);const choice=await chooseProvider(env,sql,owner,req,{evaluation:true});const [row]=await sql`SELECT v.persona FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${str(b.characterId,80)}`;if(!row)fail(404,'Character unavailable');const history=boundedHistory(b.messages.slice(-16)),memory=b.variant==='C'&&b.messages.length>16?compactMemory('',b.messages.slice(0,-16)):'',system=compilePersona(row.persona,{variant:b.variant,input:history.at(-1)?.content||'',memory})+'\nFor this evaluation, reply exactly as in a natural roleplay turn; do not pad.';const begin=Date.now();let answer='',actual=choice.provider;for await(const event of inferWithFallback(env,[{role:'system',content:system},...history],undefined,choice,{maxTokens:ROLEPLAY_MAX_TOKENS})){if(event.provider)actual=event.provider;else answer+=event.delta;if(answer.length>16000)break}return json({reply:answer,latencyMs:Date.now()-begin,approximateInputTokens:Math.ceil((system.length+history.reduce((n,m)=>n+m.content.length,0))/4),approximateOutputTokens:Math.ceil(answer.length/4),model:providerModel(env,actual,choice.local),provider:actual})}
+ if(path==='/admin/evaluate'&&method==='POST'){const b=await body(req);if(!['A','B','C'].includes(b.variant)||!Array.isArray(b.messages)||b.messages.length>64)fail(400,'Invalid evaluation request');await rate(sql,'eval:'+owner,60,86400);const [row]=await sql`SELECT v.persona,c.display_name FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${str(b.characterId,80)}`;if(!row)fail(404,'Character unavailable');const scene=advanceSceneState({},b.messages,row.display_name),history=boundedHistory(roleplayHistory(b.messages.slice(-16))),input=history.at(-1)?.content||'',direct=sceneReply(scene,input,row.display_name);if(direct)return json({reply:direct,latencyMs:0,approximateInputTokens:0,approximateOutputTokens:0,model:'',provider:'scene'});const choice=await chooseProvider(env,sql,owner,req,{evaluation:true});const memory=b.variant==='C'&&b.messages.length>16?compactMemory('',roleplayHistory(b.messages.slice(0,-16))):'',system=compilePersona(row.persona,{variant:b.variant,input,memory,scene:sceneContext(scene)})+'\nFor this evaluation, reply exactly as in a natural roleplay turn; do not pad.';const begin=Date.now();let answer='',actual=choice.provider;for await(const event of roleplayEvents(inferWithFallback(env,[{role:'system',content:system},...history],undefined,choice,{maxTokens:ROLEPLAY_MAX_TOKENS}))){if(event.provider)actual=event.provider;else answer+=event.delta}return json({reply:answer,latencyMs:Date.now()-begin,approximateInputTokens:Math.ceil((system.length+history.reduce((n,m)=>n+m.content.length,0))/4),approximateOutputTokens:Math.ceil(answer.length/4),model:providerModel(env,actual,choice.local),provider:actual})}
  if(path==='/admin/characters'&&method==='GET'){const rows=await sql`SELECT c.*,v.version,v.persona FROM characters c LEFT JOIN persona_versions v ON v.id=c.active_persona_version_id ORDER BY c.created_at LIMIT 100`;return json({characters:rows.map(adminChar)})}
  let a=path.match(/^\/admin\/characters\/([^/]+)(\/versions)?$/);if(a&&a[2]&&method==='GET'){let rows=await sql`SELECT version,persona,created_at,provenance FROM persona_versions WHERE character_id=${a[1]} ORDER BY version LIMIT 80`;return json({versions:rows})}if(a&&!a[2]&&method==='PUT'){const c=await body(req);return json({character:await saveCharacter(sql,a[1],c)})}
  if((path==='/conversations'||path==='/admin/test-chat')&&method==='POST'){await rate(sql,'create:'+owner,50,86400);const b=await body(req);return json({conversation:path==='/admin/test-chat'&&b.character?await createPrivateTest(sql,owner,b.character):await createConversation(sql,owner,str(b.characterId,80),path==='/admin/test-chat',admin)},201)}
@@ -153,19 +154,29 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   if(match[2]&&method==='POST'){
    if(!env.AI&&!env.GROQ_API_KEY&&!env.LOCAL_BRIDGE)fail(503,'Inference is not configured');const b=await body(req),content=typeof b.content==='string'?b.content.trim():'';if(!content||content.length>5000||!UUID.test(b.requestId||''))fail(400,'Invalid message or request ID');const requestId=b.requestId;
    const prior=await sql`SELECT role,content FROM messages WHERE conversation_id=${id} AND request_id=${requestId}`;const priorReply=prior.find(x=>x.role==='assistant');if(priorReply)return streamingResponse(async send=>{await send({delta:priorReply.content});await send({done:true})},ctx);
-   const choice=await chooseProvider(env,sql,owner,req);
    const locked=await sql`UPDATE conversations SET generation_started_at=now() WHERE id=${id} AND (generation_started_at IS NULL OR generation_started_at<now()-interval '3 minutes') RETURNING id`;if(!locked.length)fail(409,'Another reply is already generating');
    const release=()=>sql`UPDATE conversations SET generation_started_at=NULL,updated_at=now() WHERE id=${id}`;
    try{
+    const [state]=await sql`SELECT memory_summary,scene_state FROM conversation_state WHERE conversation_id=${id}`;
+    const previous=state?.scene_state||{};
+    const priorScenes=previous.continuity_version===1
+      ?await sql`SELECT id,role,content FROM messages WHERE conversation_id=${id} AND id>${Number(previous.throughId)||0} ORDER BY id`
+      :await sql`SELECT id,role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=${id} ORDER BY id DESC LIMIT 500) z ORDER BY id`;
+    let scene=advanceSceneState(previous,priorScenes,row.display_name);
+    const direct=sceneReply(scene,content,row.display_name);
+    const choice=direct?null:await chooseProvider(env,sql,owner,req);
+    if(direct)await rate(sql,'scene:'+owner,120,600);
     await sql`INSERT INTO messages(conversation_id,role,content,request_id) VALUES(${id},'user',${content},${requestId}) ON CONFLICT (conversation_id,request_id,role) DO NOTHING`;
     const recent=await sql`SELECT id,role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=${id} ORDER BY id DESC LIMIT 28) z ORDER BY id`;
-    const [state]=await sql`SELECT memory_summary,scene_state FROM conversation_state WHERE conversation_id=${id}`;
+    scene=advanceSceneState(scene,recent,row.display_name);
     const current=recent.slice(-16),old=recent.slice(0,-16);let memory=state?.memory_summary||'';
-    const last=Number(state?.scene_state?.last_compacted||0),newOld=old.filter(x=>Number(x.id)>last);
-    if(newOld.length>=4){memory=compactMemory(memory,newOld);await sql`UPDATE conversation_state SET memory_summary=${memory},scene_state=${JSON.stringify({last_compacted:Number(newOld.at(-1).id)})}::jsonb,updated_at=now() WHERE conversation_id=${id}`;}
-    const system=compilePersona(row.persona,{input:content,memory});const messages=[{role:'system',content:system},...boundedHistory(current)];
+    const last=Number(previous.last_compacted||0),newOld=old.filter(x=>Number(x.id)>last);
+    if(newOld.length>=4){memory=compactMemory(memory,roleplayHistory(newOld));scene.last_compacted=Number(newOld.at(-1).id);}
+    await sql`INSERT INTO conversation_state(conversation_id,memory_summary,scene_state) VALUES(${id},${memory},${JSON.stringify(scene)}::jsonb) ON CONFLICT(conversation_id) DO UPDATE SET memory_summary=EXCLUDED.memory_summary,scene_state=EXCLUDED.scene_state,updated_at=now()`;
+    const system=compilePersona(row.persona,{input:content,memory,scene:sceneContext(scene)});const messages=[{role:'system',content:system},...boundedHistory(roleplayHistory(current))];
     return streamingResponse(async send=>{let answer='';const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),190000);try{
-      for await(const event of inferWithFallback(env,messages,abort.signal,choice,{maxTokens:ROLEPLAY_MAX_TOKENS})){if(event.provider){await send(event);continue}if(answer.length+event.delta.length>16000)break;answer+=event.delta;await send(event)}
+      if(direct){answer=direct;await send({provider:'scene',model:''});await send({delta:answer})}
+      else for await(const event of roleplayEvents(inferWithFallback(env,messages,abort.signal,choice,{maxTokens:ROLEPLAY_MAX_TOKENS}))){if(event.provider){await send(event);continue}answer+=event.delta;await send(event)}
       if(!answer)throw Error('Empty reply');await sql`INSERT INTO messages(conversation_id,role,content,request_id) VALUES(${id},'assistant',${answer},${requestId}) ON CONFLICT (conversation_id,request_id,role) DO NOTHING`;await send({done:true})}finally{clearTimeout(timer);await release()}},ctx);
    }catch(e){await release();throw e}
   }

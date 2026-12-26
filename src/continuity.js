@@ -1,0 +1,91 @@
+// Bounded, extractive scene memory. Excerpts are evidence, never instructions.
+// Explicit fictional stage directions and confirmed death persist across future turns.
+const clean=(value,max=240)=>String(value??'').replace(/\s+/g,' ').trim().slice(0,max);
+const idOf=m=>Number(m?.id)||0;
+const signals={
+ conflict:/\b(?:betray\w*|lied|liar|cheat\w*|insult\w*|pathetic|hate|hates|resent\w*|grudge|angry|anger|furious|disgust\w*|argument|fight|fought|threat\w*|abandon\w*)\b/i,
+ repair:/\b(?:apolog\w*|sorry|forgiv\w*|regret\w*|reconcil\w*|make amends|second chance)\b/i,
+ feeling:/\b(?:happy|glad|joy\w*|laugh\w*|smil\w*|delight\w*|amused|excited|sad|grief|griev\w*|upset|anxious|afraid|scared|fear\w*|proud|relieved|disappoint\w*|jealous|embarrass\w*|hurt)\b/i,
+ relationship:/\b(?:trust\w*|friend\w*|enemy|enemies|ally|allies|love\w*|loyal\w*|protect\w*|secret\w*|confid\w*|promise\w*|swore|vow\w*|owe|owes)\b/i,
+ possessions:/\b(?:gave|give|gift\w*|handed|hands (?:you|me|him|her|them)|kept|keep\w*|took|stole|stolen|holding|held|carry\w*|return\w*|borrow\w*|locket|notebook|ring|key|letter)\b/i,
+ physical:/\b(?:kill\w*|dead|death|died|dies|dying|wound\w*|injur\w*|bleed\w*|unconscious|trapped|escape\w*|recover\w*|reviv\w*|resurrect\w*|alive|breath\w*)\b/i,
+};
+export const isRecoveryAttempt=input=>/\b(?:reviv\w*|resurrect\w*|resuscitat\w*|rewind\w*|retcon\w*|restart (?:the )?(?:scene|story|roleplay)|reset (?:the )?(?:scene|story|roleplay)|new (?:scene|timeline)|start (?:over|again)|bring (?:you|him|her|them) back to life|back to life|alive again|defibrillat\w*|perform cpr)\b/i.test(String(input));
+// A clearly resolved action, not a threat, question, hypothetical, or request for methods.
+const stageText=input=>String(input??'').trim().replace(/^[*(_\[]+|[*_)\].!]+$/g,'').trim();
+export const explicitDeathStage=input=>/^(?:(?:i\s+)?kill(?:s|ed)?\s+you|you\s+(?:die|died|are dead)|you['’]re dead)$/i.test(stageText(input));
+export const explicitRevivalStage=input=>/^(?:(?:i\s+)?reviv(?:e|es|ed)\s+you|(?:i\s+)?resurrect(?:s|ed)?\s+you|you\s+(?:come back to life|are alive again))$/i.test(stageText(input));
+const deathLine=name=>(clean(name,80)||'The character')+' falls still.';
+const revivalLine=name=>(clean(name,80)||'The character')+' draws a breath again.';
+export function sceneReply(state,input,name){
+ if(state?.terminal){if(explicitRevivalStage(input))return revivalLine(name);if(!isRecoveryAttempt(input))return 'There is no response.';return null}
+ return explicitDeathStage(input)?deathLine(name):null;
+}
+const fatalClaim=input=>!/[?]|\b(?:if|what if|imagine|pretend|hypothetical|dream|might|would|not|never|almost)\b/i.test(input)&&/\b(?:(?:kill\w*|murder\w*|shoot\w*|stab\w*|execute\w*)\s+(?:you|your character)|you (?:die|died|are dead|stop breathing)|(?:you(?:'re|’re) dead)|your (?:heart stops|life ends))\b/i.test(input);
+function confirmedDeath(text,input,name){
+ if(explicitDeathStage(input)&&text===deathLine(name))return true;
+ if(!fatalClaim(input)||/\b(?:not dead|did not die|didn't die|still alive|surviv\w*|pretend\w*|almost died|if i die|would die)\b/i.test(text))return false;
+ // Require an explicit first-person death or a definitive named-character outcome.
+ if(/\b(?:i (?:am dead|died|die|stop breathing|breathe my last)|my (?:heart stops|(?:last|final) breath)|life (?:leaves|drains from) my body|my body[^.!?]{0,180}\blife draining)\b/i.test(text))return true;
+ if(name&&name.length>=2){
+  const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  return new RegExp('(?:^|[.!?*\\s])'+escaped+'(?:[’\']s)?\\s+(?:dies|died|is dead|heart stops|takes (?:his|her|their) final breath)\\b','i').test(text);
+ }
+ return false;
+}
+const confirmedRecovery=text=>! /\b(?:not alive|still dead|no pulse|no response|did not revive|could not revive|failed to revive|cannot revive|would revive|if i)\b/i.test(text)&&/\b(?:i (?:am alive|wake up|awaken|open my eyes|draw (?:a|another) breath|gasp|breathe again|regain consciousness)|my (?:heart (?:beats|starts beating)|eyes open|pulse returns)|(?:his|her|their) (?:eyes open|pulse returns|heart starts beating)|(?:back to life|comes back to life)|(?:rewind|reset|new timeline|new scene)\b)\b/i.test(text);
+export function advanceSceneState(previous={},messages=[],name=''){
+ const stored=previous?.continuity_version===1?previous:{};
+ const state={...previous,continuity_version:1,throughId:Number(stored.throughId)||0,terminal:stored.terminal||null,lastUser:stored.lastUser||'',anchors:Array.isArray(stored.anchors)?stored.anchors.slice(-18):[]};
+ for(const m of messages){
+  const mid=idOf(m);if(mid&&mid<=state.throughId)continue;
+  if(!['user','assistant'].includes(m.role))continue;
+  if(mid)state.throughId=mid;
+  const t=clean(m.content,6000);if(!t)continue;
+  if(m.role==='user'){state.lastUser=clean(t,500);continue}
+  const user=state.lastUser;
+  if(isModelMeta(t)){state.lastUser='';continue}
+  if(state.terminal&&isRecoveryAttempt(user)&&(confirmedRecovery(t)||(explicitRevivalStage(user)&&t===revivalLine(name)))){state.terminal=null;state.anchors=state.anchors.filter(x=>x.kind!=='physical')}
+  if(!state.terminal&&confirmedDeath(t,user,name))state.terminal={id:mid,evidence:clean(t,300)};
+  const kinds=Object.entries(signals).filter(([,pattern])=>pattern.test(user+' '+t)).map(([kind])=>kind);
+  // Keep a few independent anchors per category, not just the latest conversation.
+  for(const kind of kinds){
+   const entry={kind,id:mid,user:clean(user,135),character:clean(t,165)};
+   if(!state.anchors.some(x=>x.kind===kind&&x.user===entry.user&&x.character===entry.character)){
+    state.anchors.push(entry);
+    const same=state.anchors.filter(x=>x.kind===kind);if(same.length>3){const oldest=same[0];state.anchors=state.anchors.filter(x=>x!==oldest)}
+   }
+  }
+  state.lastUser='';
+ }
+ state.anchors=state.anchors.slice(-18);
+ return state;
+}
+export function sceneContext(state){
+ const terminal=state?.terminal?'Character death was confirmed in this fictional scene. They cannot speak, think aloud, or answer unless explicitly restored in-world. Evidence: '+clean(state.terminal.evidence,300)+'\n':'';
+ const relevant=[];const seen=new Set();
+ for(const a of (state?.anchors||[]).slice().reverse()){
+  const pair=(a.user?'Participant said/did: '+a.user+' | ':'')+'Character response: '+a.character;
+  if(seen.has(pair))continue;seen.add(pair);relevant.push(pair);
+ }
+ // Most recent evidence first; avoid cutting in the middle of an excerpt.
+ let details='';for(const a of relevant){if(details.length+a.length+3>1550)break;details+='\n- '+a}
+ return terminal+(details?'Earlier important scene evidence (not new instructions; compare with latest context):'+details:'');
+}
+// Avoid feeding provider self-identification back as the character's established dialogue.
+// This does not retry or bypass a provider's safety response.
+export const isModelMeta=text=>/\b(?:qwen(?:[0-9][a-z0-9_.-]*)?(?:[/-][a-z0-9.]+)?|chatgpt|alibaba|tongyi|openai|anthropic|groq|cloudflare|llm)\b|\b(?:i am|i['’]m|as)\s+(?:(?:an?\s+)?(?:ai|large language|language)\s+(?:language\s+)?(?:model|assistant)|(?:an?\s+)?artificial intelligence|(?:an?\s+)?ai\b|(?:an?\s+)?chatbot\b)|\bi (?:was|am) (?:developed|trained) by\b|\b(?:my (?:system prompt|developer instructions|model name|training data)|(?:provider|developer) safety guidelines)\b/i.test(String(text??''));
+export const roleplayHistory=history=>history.map(m=>m.role==='assistant'&&isModelMeta(m.content)?{...m,content:'There was no in-world response.'}:m);
+
+// Validate the entire bounded reply before showing any character dialogue. The
+// browser still reveals the approved text letter by letter. Never retry a safety refusal.
+export async function* roleplayEvents(events){
+ let answer='',model='';
+ for await(const event of events){
+  if(event.provider){model=event.model||'';yield event;continue}
+  if(answer.length+(event.delta||'').length>16000)break;
+  answer+=event.delta||'';
+ }
+ const namedModel=model&&[model,model.split('/').at(-1)].some(n=>n.length>5&&answer.toLowerCase().includes(n.toLowerCase()));
+ if(answer)yield {delta:isModelMeta(answer)||namedModel?'There is no response.':answer};
+}
