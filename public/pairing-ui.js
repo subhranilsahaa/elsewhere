@@ -21,18 +21,19 @@ export function initPairingPanel({api,modal,toast,onStatus}){
    modal('Pair your laptop','<p>On your laptop, run <strong>Start Elsewhere.cmd</strong> from the downloaded connector. When prompted, enter this one-time code.</p><div class="pair-code" id="pair-code" aria-label="Pairing code">'+esc(code)+'</div><div class="pair-code-actions"><button class="btn" id="pair-copy">Copy code</button><span id="pair-countdown" role="status">Expires in 10:00</span></div><p id="pair-wait" aria-live="polite">Waiting for your laptop…</p><p class="pair-help">The code expires in ten minutes. Pairing a different laptop replaces the previous pairing. Never share the code with anyone else.</p>');
    const dialog=document.querySelector('#pair-code'),copy=document.querySelector('#pair-copy'),count=document.querySelector('#pair-countdown'),wait=document.querySelector('#pair-wait');
    copy?.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(code);copy.textContent='Copied'}catch{toast('Select and copy the code manually.')}});
-   if(activePoll)clearInterval(activePoll);let polling=false;
+   if(activePoll)clearInterval(activePoll);let polling=false,ownTimer;const stop=()=>{clearInterval(ownTimer);if(activePoll===ownTimer)activePoll=null};
    const tick=async()=>{
-    if(!dialog?.isConnected||!panel.isConnected){clearInterval(activePoll);activePoll=null;return}
+    if(!dialog?.isConnected||!panel.isConnected){stop();return}
     let seconds=Math.max(0,Math.ceil((expires-Date.now())/1000));count.textContent='Expires in '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
     if(polling)return;polling=true;
-    try{const latest=await update();if(latest?.pairedAt>previousAt){
-      dialog.textContent='Paired ✓';copy.hidden=true;count.textContent='Code used';wait.textContent=latest.online?'Connected! Your laptop can now generate replies.':'Laptop paired. Start or load your local model server; then refresh the connection status.';clearInterval(activePoll);activePoll=null;return}
-     if(!seconds){count.textContent='Expired';dialog.textContent='Expired';copy.hidden=true;wait.textContent='Close this window and click Pair laptop to generate a new code.';clearInterval(activePoll);activePoll=null}
+    try{const latest=await update();if(!dialog?.isConnected){stop();return}if(latest?.pairedAt>previousAt){
+      dialog.textContent='Paired ✓';copy.hidden=true;count.textContent='Code used';wait.textContent=latest.online?'Connected! Your laptop can now generate replies.':'Laptop paired. Start or load your local model server; then refresh the connection status.';stop();return}
+     if(!seconds){count.textContent='Expired';dialog.textContent='Expired';copy.hidden=true;wait.textContent='Close this window and click Pair laptop to generate a new code.';stop()}
     }finally{polling=false}
    };
-   activePoll=setInterval(tick,2500);await tick();
+   ownTimer=setInterval(tick,2500);activePoll=ownTimer;await tick();
   }catch(e){toast(e.message)}finally{if(start.isConnected)start.disabled=false}
  });
  update();
+ const monitor=setInterval(()=>{if(!panel.isConnected){clearInterval(monitor);return}if(!document.hidden&&!activePoll)update()},5000);
 }

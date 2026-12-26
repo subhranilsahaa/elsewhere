@@ -1,3 +1,4 @@
+import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat} from './accounts.js';
 import {neon} from '@neondatabase/serverless';
 import {validatePersona,compilePersona,boundedHistory,compactMemory} from './persona.js';
 import {infer,MODEL} from './inference.js';
@@ -59,13 +60,44 @@ async function saveCharacter(sql,id,c){if(!/^[a-z0-9-]{1,80}$/i.test(id))fail(40
  ]);return adminChar(result[3][0]);
 }
 function streamingResponse(task,ctx){const {readable,writable}=new TransformStream();const writer=writable.getWriter();const send=async obj=>{await writer.write(encoder.encode('data: '+JSON.stringify(obj)+'\n\n'))};ctx.waitUntil((async()=>{try{await task(send)}catch{try{await send({error:'Generation failed. Please try again.'})}catch{}}finally{try{await writer.close()}catch{}}})());return new Response(readable,{headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})}
-async function handle(req,env,ctx,sql,owner,admin,path){let method=req.method;
+async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method=req.method;
  if(method!=='GET'&&method!=='HEAD'&&req.headers.get('Origin')!==new URL(req.url).origin)fail(403,'Invalid origin');
- if(path==='/status'&&method==='GET'){const local=await localStatus(env),mode=inferenceMode(env,local);return json({database:true,inference:mode==='local'?local.online:!!env.AI||(mode==='auto'&&local.online),admin,model:mode==='local'?local.model:env.QWEN_MODEL||MODEL,providerMode:mode,cloudModel:env.QWEN_MODEL||MODEL,localOnline:local.online,localModel:local.model,...(admin?{localPaired:!!local.paired}: {})});}
+ if(path==='/auth/login'&&method==='POST'){
+  if(account)fail(409,'Sign out before switching accounts');
+  const b=await body(req),username=normalizeUsername(b?.username),password=b?.password;
+  const ip=await sign(env.SESSION_SECRET,'user-login-ip:'+(req.headers.get('CF-Connecting-IP')||'unknown'));
+  await rate(sql,'user-login:'+ip,12,600);
+  if(!validUsername(username)||!validPassword(password))fail(401,'Invalid username or password');
+  await rate(sql,'account-login:'+await sign(env.SESSION_SECRET,username),15,600);
+  const verified=await verifyCredentials(sql,username,password);if(!verified)fail(401,'Invalid username or password');
+  if(b.importChats===true)await sql`UPDATE conversations SET owner_id=${verified.id} WHERE owner_id=${guest} AND NOT private_test`;
+  const token=await createSession(sql,verified),h=new Headers({'Cache-Control':'no-store','Content-Type':'application/json'});h.append('Set-Cookie',sessionCookie(token));h.append('Set-Cookie',cookie('elsewhere_admin','',0));
+  return new Response(JSON.stringify({account:publicAccount(verified)}),{headers:h});
+ }
+ if(path==='/auth/logout'&&method==='POST'){
+  await endSession(sql,cookies(req).elsewhere_account);const h=new Headers({'Cache-Control':'no-store','Content-Type':'application/json'});h.append('Set-Cookie',sessionCookie('',0));h.append('Set-Cookie',cookie('elsewhere_admin','',0));return new Response(JSON.stringify({ok:true}),{headers:h});
+ }
+ if(path==='/auth/password'&&method==='POST'){
+  if(!account)fail(401,'Sign in required');await rate(sql,'password-change:'+account.id,8,600);
+  const b=await body(req);if(!validPassword(b?.current)||!validNewPassword(b?.password)||b.current===b.password)fail(400,'Choose a different password of at least 12 characters (at most 72 UTF-8 bytes).');
+  const changed=await changePassword(sql,account,b.current,b.password);if(!changed)fail(401,'Current password is incorrect or the account changed.');
+  const token=await createSession(sql,changed);return json({account:publicAccount(changed)},200,{'Set-Cookie':sessionCookie(token)});
+ }
+ if(path==='/status'&&method==='GET'){const local=await localStatus(env),mode=inferenceMode(env,local);return json({database:true,account:publicAccount(account),accountRequired:true,inference:mode==='local'?local.online:!!env.AI||(mode==='auto'&&local.online),admin,model:mode==='local'?local.model:env.QWEN_MODEL||MODEL,providerMode:mode,cloudModel:env.QWEN_MODEL||MODEL,localOnline:local.online,localModel:local.model,...(admin?{localPaired:!!local.paired}: {})});}
  if(path==='/characters'&&method==='GET'){const rows=await sql`SELECT c.*,v.version FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.visibility='published' ORDER BY c.created_at LIMIT 100`;return json({characters:rows.map(publicChar)})}
- if(path==='/admin/login'&&method==='POST'){const ip=await sign(env.SESSION_SECRET,'ip:'+(req.headers.get('CF-Connecting-IP')||'unknown'));await rate(sql,'login:'+ip,5,600);const b=await body(req);if(!env.ADMIN_KEY||typeof b.key!=='string'||b.key.length>500||!await same(b.key,env.ADMIN_KEY))fail(401,'Invalid admin key');return json({ok:true},200,{'Set-Cookie':await adminCookie(env,owner)})}
+ if(path==='/admin/login'&&method==='POST'){const ip=await sign(env.SESSION_SECRET,'ip:'+(req.headers.get('CF-Connecting-IP')||'unknown'));await rate(sql,'login:'+ip,5,600);const b=await body(req);if(!env.ADMIN_KEY||typeof b.key!=='string'||b.key.length>500||!await same(b.key,env.ADMIN_KEY))fail(401,'Invalid admin key');return json({ok:true},200,{'Set-Cookie':await adminCookie(env,guest)})}
  if(path==='/admin/logout'&&method==='POST')return json({ok:true},200,{'Set-Cookie':cookie('elsewhere_admin','',0)});
  if(path.startsWith('/admin/')&&!admin)fail(403,'Admin access required');
+ if(path==='/admin/accounts'&&method==='GET'){
+  const rows=await sql`SELECT username,must_change_password,updated_at FROM app_users ORDER BY username`;
+  return json({accounts:rows.map(r=>({username:r.username,mustChange:r.must_change_password,updatedAt:r.updated_at}))});
+ }
+ if(path==='/admin/accounts/reset'&&method==='POST'){
+  await rate(sql,'account-reset:'+guest,8,600);const b=await body(req),user=normalizeUsername(b?.username);
+  const result=await resetPassword(sql,user);if(!result)fail(404,'Account not found');return json(result);
+ }
+ if((path==='/conversations'||path.startsWith('/conversations/'))&&!canChat(account,admin))fail(account?403:401,account?'Change your temporary password to continue.':'Sign in to access conversations.');
+
  if(path.startsWith('/admin/local/')){
   const endpoint=path.slice('/admin/local/'.length);
   const routes={status:['GET','/status'],pair:['POST','/pair/issue'],revoke:['POST','/pair/revoke'],mode:['POST','/mode']};
@@ -119,4 +151,5 @@ export default {async fetch(req,env,ctx){const url=new URL(req.url);if(url.pathn
   const raw=await req.text();if(raw.length>2048)return json({error:'Request too large'},413);
   return await bridgeStub(env).fetch('http://local-bridge/pair/exchange',{method:'POST',headers:{'Content-Type':'application/json'},body:raw});
  }catch{return json({error:'Local connector unavailable'},503)}
-}if(!env.DATABASE_URL||!env.SESSION_SECRET){return json({error:'Service temporarily unavailable. Please try again later.'},503)}try{const {owner,header}=await identity(req,env);const sql=neon(env.DATABASE_URL);const admin=await adminAuth(req,env,owner);let res=await handle(req,env,ctx,sql,owner,admin,path);if(header)res=immutableResponse(res,{'Set-Cookie':header});return res}catch(e){return json({error:e instanceof HttpError?e.message:'Service temporarily unavailable'},e instanceof HttpError?e.status:503)}}};
+}if(!env.DATABASE_URL||!env.SESSION_SECRET){return json({error:'Service temporarily unavailable. Please try again later.'},503)}try{const sql=neon(env.DATABASE_URL);
+ const {owner:guest,header}=await identity(req,env);const account=await sessionAccount(sql,cookies(req).elsewhere_account);const owner=account?.id||guest;const admin=await adminAuth(req,env,guest);let res=await handle(req,env,ctx,sql,owner,admin,path,guest,account);if(header)res=immutableResponse(res,{'Set-Cookie':header});return res}catch(e){return json({error:e instanceof HttpError?e.message:'Service temporarily unavailable'},e instanceof HttpError?e.status:503)}}};
