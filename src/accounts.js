@@ -44,7 +44,7 @@ export async function changePassword(sql,account,current,password){
 export async function resetPassword(sql,username){
  if(!validUsername(username))return null;
  const password=temporaryPassword();
- const [row]=await sql`UPDATE app_users SET password_hash=crypt(${password},gen_salt('bf',12)),auth_version=auth_version+1,must_change_password=true,updated_at=now() WHERE username=${username} RETURNING username`;
+ const [row]=await sql`UPDATE app_users SET password_hash=crypt(${password},gen_salt('bf',12)),auth_version=auth_version+1,must_change_password=false,updated_at=now() WHERE username=${username} RETURNING username`;
  return row?{username:row.username,temporaryPassword:password}:null;
 }
 export function publicAccount(a){return a?{username:a.username,mustChange:!!a.must_change_password}:null}
