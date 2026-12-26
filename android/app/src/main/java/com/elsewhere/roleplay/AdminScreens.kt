@@ -1,0 +1,377 @@
+package com.elsewhere.roleplay
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+@Composable fun StudioScreen(state: UiState,vm:ElsewhereViewModel,menu:()->Unit,wide:Boolean){
+    Column(Modifier.fillMaxSize()){
+        PageHeader("Studio",menu,wide){Text("Authenticated",color=Muted,fontSize=12.sp)}
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            item {
+                Text("Admin studio",fontSize=27.sp,fontWeight=FontWeight.Bold)
+                Text("Create, validate, publish and version persona packages.",color=Muted,fontSize=13.sp)
+            }
+            item {
+                PanelCard(Modifier.fillMaxWidth()){
+                    Text("Inference providers",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                    Text("${state.status?.gemini} → Flash-Lite → GPT → Qwen → Cloudflare",color=Muted,fontSize=13.sp)
+                    Ghost("Manage providers & local pairing",{vm.navigate(Page.PROVIDERS)},Modifier.fillMaxWidth())
+                }
+                Spacer(Modifier.height(12.dp))
+                Primary("＋ New character",vm::createCharacter,Modifier.fillMaxWidth(),!state.busy)
+                Row(Modifier.fillMaxWidth().padding(top=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    Ghost("User conversations",{vm.navigate(Page.ADMIN_HISTORY)},Modifier.weight(1f))
+                    Ghost("User accounts",{vm.navigate(Page.ACCOUNTS)},Modifier.weight(1f))
+                }
+            }
+            item {Text("Characters",fontWeight=FontWeight.SemiBold,fontSize=19.sp)}
+            items(state.characters,key={it.id}){c->
+                PanelCard(Modifier.fillMaxWidth().clickable{vm.editCharacter(c)}){
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                        Avatar(c,c.name,Modifier.size(54.dp))
+                        Column(Modifier.weight(1f)){Text(c.name,fontWeight=FontWeight.SemiBold);Text("${c.visibility} · v${c.version}",color=Muted,fontSize=12.sp)}
+                        Text("›",color=Muted,fontSize=22.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+@Composable fun CharacterEditorScreen(state:UiState,vm:ElsewhereViewModel,menu:()->Unit,wide:Boolean){
+    val original=state.edit?:return
+    var name by rememberSaveable(original.id,original.version){mutableStateOf(original.name)}
+    var universe by rememberSaveable(original.id,original.version){mutableStateOf(original.universe)}
+    var tag by rememberSaveable(original.id,original.version){mutableStateOf(original.tag)}
+    var description by rememberSaveable(original.id,original.version){mutableStateOf(original.description)}
+    var avatar by remember(original.id,original.version){mutableStateOf(original.avatar)}
+    var persona by remember(original.id,original.version){mutableStateOf(original.personaJson.orEmpty())}
+    var avatarBusy by remember{mutableStateOf(false)}
+    var validation by remember{mutableStateOf("")}
+    var preview by remember{mutableStateOf(false)}
+    var versions by remember{mutableStateOf<List<JSONObject>?>(null)}
+    var evaluate by remember{mutableStateOf(false)}
+    val scope=rememberCoroutineScope()
+    val context=LocalContext.current
+    val imagePicker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
+        if(uri!=null){avatarBusy=true;scope.launch{
+            try{avatar=importAvatar(context,uri);validation="Avatar ready. Save to apply."}
+            catch(e:Exception){validation=e.message?:"Unable to import avatar."}
+            finally{avatarBusy=false}
+        }}
+    }
+    val personaPicker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
+        if(uri!=null)scope.launch{
+            try{
+                persona=withContext(Dispatchers.IO){context.contentResolver.openInputStream(uri)?.bufferedReader()?.use{
+                    val buf=CharArray(160001); var total=0
+                    while(total<buf.size){val n=it.read(buf,total,buf.size-total);if(n<0)break;total+=n}
+                    require(total<=160000){"Persona file is too large."};String(buf,0,total)
+                }?:error("Unable to open JSON.")}
+                validation="Persona imported. Validate before saving."
+            }catch(e:Exception){validation=e.message?:"Unable to read persona."}
+        }
+    }
+    fun draft()=original.copy(name=name.trim(),universe=universe,tag=tag,description=description,avatar=avatar,personaJson=persona)
+    fun validate():Boolean=try{
+        val p=JSONObject(persona)
+        require(p.opt("schema_version") is Number && p.optInt("schema_version")==1){"schema_version must be the number 1, not a string."}
+        persona=p.toString(2);validation="JSON is valid. The server validates the full schema on save.";true
+    }catch(e:Exception){validation=e.message?:"Invalid JSON.";false}
+    Column(Modifier.fillMaxSize()){
+        PageHeader("Studio",menu,wide){Ghost("‹ Characters",{vm.navigate(Page.STUDIO)})}
+        LazyColumn(Modifier.fillMaxSize().imePadding(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            item{
+                PanelCard(Modifier.fillMaxWidth()){
+                    Text(name.ifBlank{"New character"},fontSize=25.sp,fontWeight=FontWeight.Bold)
+                    Text("${original.visibility} · v${original.version}",color=Muted,fontSize=12.sp)
+                    Field("Display name",name,{name=it.take(80)})
+                    Field("Universe",universe,{universe=it.take(100)})
+                    Field("Category",tag,{tag=it.take(40)})
+                    Text("Character avatar",color=Muted,fontSize=13.sp)
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                        Avatar(draft(),name,Modifier.size(86.dp),18.dp)
+                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                            Selector("Avatar preset",when(avatar){"batman"->"Noir detective";"gayman"->"Velvet hero";""->"Default (initial)";else->"Custom image"},
+                                listOf("Default (initial)","Noir detective","Velvet hero")+(if(avatar.startsWith("data:"))listOf("Custom image")else emptyList())){
+                                avatar=when(it){"Default (initial)"->"";"Noir detective"->"batman";"Velvet hero"->"gayman";else->avatar}
+                            }
+                            Ghost(if(avatarBusy)"Preparing…" else "Upload or replace image",{imagePicker.launch("image/*")},Modifier.fillMaxWidth(),!avatarBusy&&!state.busy)
+                        }
+                    }
+                    Text("JPG, PNG or WebP, up to 12 MB. Automatically cropped and compressed. Published avatars are public.",color=Muted,fontSize=12.sp)
+                    Field("Public description",description,{description=it.take(1000)},lines=3)
+                    Text("Persona JSON · schema v1",color=Muted,fontSize=13.sp)
+                    Text("Paste only a JSON object with numeric schema_version: 1, or load the included example.",color=Muted,fontSize=12.sp)
+                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        Ghost("Validate & format",{validate()},Modifier.weight(1f))
+                        Ghost("Import JSON",{personaPicker.launch("application/json")},Modifier.weight(1f))
+                    }
+                    Ghost("Load example JSON",{
+                        persona=context.assets.open("persona-example.json").bufferedReader().use{it.readText()};validation="Example loaded. Edit before saving."
+                    },Modifier.fillMaxWidth())
+                    Field("",persona,{persona=it.take(160000)},lines=10,maxLines=18)
+                    if(validation.isNotBlank())Text(validation,color=Muted,fontSize=12.sp)
+                    Primary("Save new version",{if(validate())vm.saveCharacter(draft(),original.visibility=="published")},Modifier.fillMaxWidth(),!state.busy&&!avatarBusy)
+                    Primary(if(original.visibility=="published")"Unpublish" else "Publish character",
+                        {if(validate())vm.saveCharacter(draft(),original.visibility!="published")},Modifier.fillMaxWidth(),!state.busy&&!avatarBusy)
+                    Ghost("Preview",{preview=true},Modifier.fillMaxWidth())
+                    Ghost("Test chat",{if(validate())vm.testChat(draft())},Modifier.fillMaxWidth(),!state.busy&&!avatarBusy)
+                    if(original.version>0){
+                        Ghost("Version history",{vm.runAction{versions=vm.api.json("/admin/characters/${original.id}/versions").objects("versions")}},Modifier.fillMaxWidth())
+                        Ghost("Evaluation lab",{evaluate=true},Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+    }
+    if(preview)CharacterDetails(draft(),{preview=false})
+    versions?.let{list->AlertDialog(onDismissRequest={versions=null},title={Text("Persona versions")},text={
+        Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            list.forEach{v->Ghost("Version ${v.optInt("version")} · Load",{persona=v.optJSONObject("persona")?.toString(2).orEmpty();versions=null;validation="Version loaded as an unsaved draft."},Modifier.fillMaxWidth())}
+        }
+    },confirmButton={Ghost("Close",{versions=null})})}
+    if(evaluate)EvaluationDialog(original,vm,{evaluate=false})
+}
+@Composable fun Selector(label:String,value:String,options:List<String>,select:(String)->Unit){
+    var open by remember{mutableStateOf(false)}
+    Column {
+        if(label.isNotEmpty())Text(label,color=Muted,fontSize=12.sp)
+        Box{
+            Ghost(value+" ▾",{open=true},Modifier.fillMaxWidth())
+            DropdownMenu(expanded=open,onDismissRequest={open=false}){
+                options.forEach{option->DropdownMenuItem(text={Text(option)},onClick={open=false;select(option)})}
+            }
+        }
+    }
+}
+@Composable fun EvaluationDialog(character:Character,vm:ElsewhereViewModel,dismiss:()->Unit){
+    var prompt by remember{mutableStateOf("")}
+    var answer by remember{mutableStateOf("")}
+    var running by remember{mutableStateOf(false)}
+    var models by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+    var selected by remember{mutableStateOf("Live route")}
+    val scope=rememberCoroutineScope()
+    LaunchedEffect(Unit){
+        runCatching{vm.api.json("/admin/providers").objects("choices")}.onSuccess{models=it}
+    }
+    val choices=listOf("Live route")+models.filter{it.optBoolean("configured")&&it.optString("provider")!="auto"}.map{it.optString("provider")+" · "+it.optString("model")}
+    AlertDialog(onDismissRequest={if(!running)dismiss()},title={Text("Evaluation lab")},text={
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Text("Use a synthetic, fictional test prompt. Every reply consumes model quota.",color=Muted,fontSize=12.sp)
+            Selector("Model",selected,choices.distinct()){selected=it}
+            Field("Synthetic test prompt",prompt,{prompt=it.take(5000)},lines=3)
+            if(answer.isNotBlank())Text(answer,lineHeight=22.sp)
+        }
+    },confirmButton={Primary(if(running)"Running…" else "Run test",{
+        running=true;scope.launch{
+            try{
+                val model=models.find{it.optString("provider")+" · "+it.optString("model")==selected}
+                val response=vm.api.json("/admin/evaluate","POST",payload("characterId" to character.id,"variant" to "B",
+                    "provider" to (model?.optString("provider")?:"auto"),"model" to model?.optString("model"),
+                    "messages" to JSONArray().put(payload("role" to "user","content" to prompt))))
+                answer=response.optString("reply")+"\n\n"+response.optString("model")+" · "+response.optLong("latencyMs")+" ms"
+            }catch(e:Exception){answer=e.message?:"Evaluation failed."}finally{running=false}
+        }
+    },enabled=!running&&prompt.isNotBlank())},dismissButton={Ghost("Close",dismiss,enabled=!running)})
+}
+@Composable fun AccountsScreen(vm:ElsewhereViewModel,menu:()->Unit,wide:Boolean) {
+    var accounts by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+    var loading by remember{mutableStateOf(true)}
+    var error by remember{mutableStateOf("")}
+    var refresh by remember{mutableIntStateOf(0)}
+    var form by remember{mutableStateOf<Pair<String,String>?>(null)}
+    var confirm by remember{mutableStateOf<Pair<String,String>?>(null)}
+    val scope=rememberCoroutineScope()
+    LaunchedEffect(refresh){
+        loading=true;error=""
+        try{accounts=vm.api.json("/admin/accounts").objects("accounts")}
+        catch(e:Exception){error=e.message?:"Accounts unavailable."}
+        finally{loading=false}
+    }
+    fun perform(action:String,body:JSONObject) {vm.runAction{vm.api.json("/admin/accounts/$action","POST",body);refresh++}}
+    Column(Modifier.fillMaxSize()){
+        PageHeader("User accounts",menu,wide){Ghost("Refresh",{refresh++})}
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            item {
+                Text("User accounts",fontSize=26.sp,fontWeight=FontWeight.Bold)
+                Text("Manage access and reset passwords. Existing passwords cannot be viewed.",color=Muted,fontSize=13.sp)
+                Primary("＋ Create account",{form="create" to ""},Modifier.fillMaxWidth().padding(top=12.dp))
+                if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(error.isNotBlank())Text(error,color=Danger)
+            }
+            items(accounts,key={it.optString("username")}){u->
+                val username=u.optString("username");val suspended=u.optBoolean("suspended")
+                PanelCard(Modifier.fillMaxWidth()){
+                    Text(username,fontWeight=FontWeight.SemiBold)
+                    Text(if(suspended)"Suspended" else "Active",color=if(suspended)Danger else Muted,fontSize=12.sp)
+                    Ghost("Change password",{form="reset" to username},Modifier.fillMaxWidth())
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        Ghost(if(suspended)"Reactivate" else "Suspend",{confirm=(if(suspended)"reactivate" else "suspend") to username},Modifier.weight(1f))
+                        Ghost("Delete",{confirm="delete" to username},Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+    form?.let{(action,user)->
+        var username by remember(action,user){mutableStateOf(user)}
+        var pass by remember(action,user){mutableStateOf("")}
+        var confirmPass by remember(action,user){mutableStateOf("")}
+        val create=action=="create"
+        AlertDialog(onDismissRequest={form=null},title={Text(if(create)"Create account" else "Change password")},text={
+            Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+                if(create)Field("Username",username,{username=it.take(40)})else Text(username)
+                Field("New password",pass,{pass=it.take(72)},password=true)
+                Field("Confirm password",confirmPass,{confirmPass=it.take(72)},password=true)
+                Text("At least 12 characters. Share the password privately; it cannot be recovered later.",color=Muted,fontSize=12.sp)
+            }
+        },confirmButton={Primary("Save",{val data=payload("username" to username,"password" to pass);form=null;perform(action,data)},
+            enabled=username.matches(Regex("[A-Za-z0-9_]{3,40}"))&&pass.length>=12&&pass==confirmPass)},dismissButton={Ghost("Cancel",{form=null})})
+    }
+    confirm?.let{(action,user)->
+        var typed by remember(action,user){mutableStateOf("")}
+        val delete=action=="delete"
+        AlertDialog(onDismissRequest={confirm=null},title={Text(if(delete)"Delete $user?" else if(action=="suspend")"Suspend $user?" else "Reactivate $user?")},text={
+            Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+                Text(if(delete)"This permanently deletes the account and its conversations. Type the exact username to confirm." else if(action=="suspend")"This account will be signed out and blocked from chatting." else "Restore access to this account.")
+                if(delete)Field("Username",typed,{typed=it})
+            }
+        },confirmButton={Primary(if(delete)"Delete permanently" else "Confirm",{
+            confirm=null
+            if(delete)perform("delete",payload("username" to user,"confirmation" to typed))
+            else perform("suspend",payload("username" to user,"suspended" to (action=="suspend")))
+        },enabled=!delete||typed==user)},dismissButton={Ghost("Cancel",{confirm=null})})
+    }
+}
+private data class HistoryNode(val path:String,val title:String,val level:Int)
+@Composable fun AdminHistoryScreen(vm:ElsewhereViewModel,menu:()->Unit,wide:Boolean){
+    var nodes by remember{mutableStateOf(listOf(HistoryNode("/admin/history/users","User conversations",0)))}
+    val node=nodes.last()
+    var data by remember(node){mutableStateOf<JSONObject?>(null)}
+    var items by remember(node){mutableStateOf<List<JSONObject>>(emptyList())}
+    var messages by remember(node){mutableStateOf<List<JSONObject>>(emptyList())}
+    var next by remember(node){mutableStateOf<String?>(null)}
+    var loading by remember(node){mutableStateOf(true)}
+    var error by remember(node){mutableStateOf("")}
+    val scope=rememberCoroutineScope()
+    val export=transcriptExporter(vm)
+    suspend fun load(more:Boolean){
+        val cursor=next
+        loading=true;error=""
+        try{
+            val url=node.path+if(more&&cursor!=null)if(node.level==3)"?before="+Uri.encode(cursor) else "?offset="+Uri.encode(cursor) else ""
+            val result=vm.api.json(url);data=result
+            if(node.level==3){messages=if(more)result.objects("messages")+messages else result.objects("messages");next=if(result.isNull("nextBefore"))null else result.optString("nextBefore").ifBlank{null}}
+            else{items=if(more)items+result.objects("items") else result.objects("items");next=if(result.isNull("nextOffset"))null else result.optString("nextOffset").ifBlank{null}}
+        }catch(e:Exception){error=e.message?:"History unavailable."}finally{loading=false}
+    }
+    LaunchedEffect(node){load(false)}
+    Column(Modifier.fillMaxSize()){
+        PageHeader("User conversations",menu,wide){if(nodes.size>1)Ghost("‹ Back",{nodes=nodes.dropLast(1)})}
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            item{
+                Text(node.title,fontWeight=FontWeight.Bold,fontSize=25.sp)
+                Text(if(node.level==3)"Read-only transcript" else "Read-only account history",color=Muted,fontSize=12.sp)
+                if(error.isNotBlank())Text(error,color=Danger)
+                if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(node.level==3)Ghost("Download conversation (.txt)",{export(node.path+"/export",node.title)},Modifier.fillMaxWidth())
+            }
+            if(node.level==3){
+                if(next!=null)item{Ghost("Load older messages",{scope.launch{load(true)}},Modifier.fillMaxWidth(),!loading)}
+                val bot=data?.optJSONObject("bot")
+                items(messages,key={it.optString("id")}){m->ChatBubble(Message(m.optString("role"),m.optString("content")),bot?.let{Character.from(it)},bot?.optString("name")?:"Character")}
+            }else{
+                if(!loading&&items.isEmpty())item{EmptyState("No saved conversations.")}
+                items(items,key={it.optString("id")}){entry->
+                    val id=Uri.encode(entry.optString("id"))
+                    val title=when(node.level){0->entry.optString("username");1->entry.optString("name");else->entry.optString("title","New conversation")}
+                    PanelCard(Modifier.fillMaxWidth().clickable{
+                        val path=when(node.level){0->node.path+"/$id/bots";1->node.path+"/$id/chats";else->node.path+"/$id"}
+                        nodes=nodes+HistoryNode(path,title,node.level+1)
+                    }){
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                            if(node.level==1)Avatar(Character.from(entry),title,Modifier.size(48.dp))
+                            Column(Modifier.weight(1f)){
+                                Text(title,fontWeight=FontWeight.SemiBold)
+                                val sub=if(node.level==2)entry.optString("preview") else "${entry.optInt("chatCount")} chats"+(if(node.level==0)" · ${entry.optInt("botCount")} bots" else "")
+                                Text(sub,color=Muted,maxLines=3,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
+                            }
+                            Text("›",color=Muted,fontSize=22.sp)
+                        }
+                    }
+                }
+                if(next!=null)item{Ghost("Load more",{scope.launch{load(true)}},Modifier.fillMaxWidth(),!loading)}
+            }
+        }
+    }
+}
+@Composable fun ProvidersScreen(state:UiState,vm:ElsewhereViewModel,menu:()->Unit,wide:Boolean){
+    var local by remember{mutableStateOf<JSONObject?>(null)}
+    var code by remember{mutableStateOf<JSONObject?>(null)}
+    var notice by remember{mutableStateOf("")}
+    var revoke by remember{mutableStateOf(false)}
+    var refreshing by remember{mutableStateOf(false)}
+    val clip=LocalClipboardManager.current
+    val scope=rememberCoroutineScope()
+    suspend fun refresh(){
+        refreshing=true
+        try{local=vm.api.json("/admin/local/status")}catch(e:Exception){notice=e.message?:"Unavailable."}finally{refreshing=false}
+    }
+    LaunchedEffect(Unit){refresh()}
+    val mode=local?.optString("mode")?:state.status?.providerMode?:"auto"
+    val labels=linkedMapOf("cloud" to "Cloud only","auto" to "Auto — cloud chain, then laptop","local" to "Local only")
+    Column(Modifier.fillMaxSize()){
+        PageHeader("Inference providers",menu,wide){Ghost("Refresh",{scope.launch{refresh()}},enabled=!refreshing)}
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            item{PanelCard(Modifier.fillMaxWidth()){
+                Text("Inference mode",fontSize=20.sp,fontWeight=FontWeight.Bold)
+                Selector("",labels[mode]?:mode,labels.values.toList()){choice->vm.runAction{
+                    local=vm.api.json("/admin/local/mode","POST",payload("mode" to labels.entries.first{it.value==choice}.key))
+                }}
+                Text("Gemini Helium → Gemini Flash-Lite → GPT → Qwen → Cloudflare",color=Muted)
+                Text("Gemini: ${state.status?.gemini} → ${state.status?.geminiLite}",fontSize=13.sp,color=Muted)
+                Text("Groq: ${state.status?.groq} → ${state.status?.qwen}",fontSize=13.sp,color=Muted)
+                Text("Cloudflare: ${state.status?.cloud}",fontSize=13.sp,color=Muted)
+                Ghost("Test Groq",{vm.runAction{val result=vm.api.json("/admin/groq/test","POST",JSONObject());notice="Groq online · "+result.optString("model")}},Modifier.fillMaxWidth())
+                HorizontalDivider(color=Line)
+                Text("Laptop inference",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+                Text(if(local?.optBoolean("online")==true)"Connected · "+local?.optString("model") else if(local?.optBoolean("paired")==true)"Paired · offline" else "Not paired",color=Muted)
+                Primary("Pair laptop",{vm.runAction{code=vm.api.json("/admin/local/pair","POST",JSONObject())}},Modifier.fillMaxWidth())
+                Ghost("Disconnect laptop",{revoke=true},Modifier.fillMaxWidth())
+                Text("Install the Elsewhere Windows connector on your laptop. Keep your local model server running.",color=Muted,fontSize=12.sp)
+                if(notice.isNotBlank())Text(notice,color=TextMain,fontSize=13.sp)
+            }}
+        }
+    }
+    code?.let{issued->AlertDialog(onDismissRequest={code=null},title={Text("Pair your laptop")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
+            Text("Enter this one-time code into the Windows connector.")
+            Text(issued.optString("code"),fontSize=29.sp,fontWeight=FontWeight.Bold)
+            Text("Expires: "+java.text.DateFormat.getTimeInstance().format(java.util.Date(issued.optLong("expiresAt"))),color=Muted,fontSize=12.sp)
+            Ghost("Copy code",{clip.setText(AnnotatedString(issued.optString("code")))},Modifier.fillMaxWidth())
+        }
+    },confirmButton={Ghost("Done",{code=null;scope.launch{refresh()}})})}
+    if(revoke)AlertDialog(onDismissRequest={revoke=false},title={Text("Disconnect laptop?")},text={Text("This revokes the existing pairing. Pair again to use local inference.")},confirmButton={
+        Primary("Disconnect",{revoke=false;vm.runAction{local=vm.api.json("/admin/local/revoke","POST",JSONObject())}})
+    },dismissButton={Ghost("Cancel",{revoke=false})})
+}
