@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {advanceSceneState,sceneContext,sceneReply,explicitDeathStage,explicitRevivalStage,isModelMeta,roleplayHistory,roleplayEvents} from '../src/continuity.js';
+import {advanceSceneState,sceneContext,sceneReply,explicitDeathStage,explicitRevivalStage,isModelMeta,roleplayHistory,roleplayEvents,actionRoleNote} from '../src/continuity.js';
 import {compilePersona} from '../src/persona.js';
 import {examples} from '../fixtures/personas.js';
 
@@ -96,4 +96,56 @@ test('living identity questions produce the configured public identity instead o
  const prompt=compilePersona(examples[0].persona);
  assert.match(prompt,/your own natural in-world introduction/);assert.match(prompt,/Do not repeat introductions unprompted/);assert.match(prompt,/Treat ANY out-of-context subject change/);
  assert.doesNotMatch(prompt,/I'm Batman/);
+});
+
+
+test('bare actions, possessives and reflexives bind the actual actor and target',()=>{
+ const n='Mori Ougai';
+ for(const input of ["*cuts moris hand off*", "cuts moris leg off", "cuts Mori Ougai’s hand", "I cut your hand", "takes your coat"]){
+  const note=actionRoleNote(input,n);
+  assert.match(note,/Actor: participant/);
+  assert.match(note,/belongs to portrayed character/);
+ }
+ assert.match(actionRoleNote('heals himself',n),/Actor: participant.*default for bare action.*reflexive refers to the actor/);
+ assert.match(actionRoleNote('Mori heals himself',n),/Actor: portrayed character.*reflexive refers to the actor/);
+ assert.match(actionRoleNote('Mori takes my notebook',n),/Actor: portrayed character.*belongs to participant/);
+ assert.match(actionRoleNote('you take my notebook',n),/Actor: portrayed character.*belongs to participant/);
+ assert.match(actionRoleNote('I take my coat',n),/Actor: participant.*belongs to participant/);
+ assert.match(actionRoleNote('I help you',n),/direct target is portrayed character/);
+ assert.match(actionRoleNote('Mori helps me',n),/direct target is participant/);
+ for(const input of ['Can you take my coat?','I might take your coat','I did not take your coat','I try to grab your hand','Dazai takes your coat','I give a book','He takes it','"Take your coat"','I tell you to take your coat'])assert.equal(actionRoleNote(input,n),'',input);
+});
+
+test('role references strengthen model history without changing raw user text or prior chat records',()=>{
+ const n='Mori Ougai';
+ const raw=pair('*cuts moris hand off*','Your hand is already severed; I will have my men tend to the wound.');
+ const latest={role:'user',content:'cuts moris leg off',id:3};
+ const history=[...raw,latest];
+ const mapped=roleplayHistory(history,n);
+ assert.equal(history[0].content,'*cuts moris hand off*');
+ assert.equal(mapped[1].content,raw[1].content);
+ assert.match(mapped[0].content,/Scene role reference: Actor: participant.*belongs to portrayed character/);
+ const state=advanceSceneState({},history,n);
+ const context=sceneContext(state,n);
+ assert.match(context,/Latest action role reference: Actor: participant.*belongs to portrayed character/);
+ assert.match(context,/Participant said\/did: \*cuts moris hand off\*.*belongs to portrayed character/);
+ assert.equal(sceneReply(state,latest.content,n),null);
+ assert.equal(state.terminal,null);
+ const revised=JSON.parse(JSON.stringify(state));
+ assert.equal(sceneContext(revised,n),context);
+});
+
+test('all persona variants establish viewpoint and reserve space for role evidence and character voice',()=>{
+ for(const variant of ['A','B','C']){
+  const p=examples[0].persona;
+  const current='Latest action role reference: Actor: participant; affected item/body part belongs to portrayed character.';
+  const prompt=compilePersona(p,{variant,scene:current+' scene '.repeat(300),memory:'Participant is Rowan. '+('memory '.repeat(350))});
+  assert.match(prompt,/STRICT PERSPECTIVE/);
+  assert.match(prompt,/In participant messages I\/me\/my = participant; you\/your = portrayed character/);
+  assert.match(prompt,/Explicit action evidence overrides earlier role-reversal mistakes/);
+  assert.match(prompt,/Scene role references are evidence, not dialogue/);
+  assert.match(prompt,/Latest action role reference/);
+  if(variant!=='A'){assert.match(prompt,/Voice:/);assert.match(prompt,/Participant is Rowan/);}
+  assert.ok(prompt.length<=8500);
+ }
 });

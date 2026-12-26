@@ -8,13 +8,39 @@ const signals={
  feeling:/\b(?:happy|glad|joy\w*|laugh\w*|smil\w*|delight\w*|amused|excited|sad|grief|griev\w*|upset|anxious|afraid|scared|fear\w*|proud|relieved|disappoint\w*|jealous|embarrass\w*|hurt)\b/i,
  relationship:/\b(?:trust\w*|friend\w*|enemy|enemies|ally|allies|love\w*|loyal\w*|protect\w*|secret\w*|confid\w*|promise\w*|swore|vow\w*|owe|owes)\b/i,
  possessions:/\b(?:gave|give|gift\w*|handed|hands (?:you|me|him|her|them)|kept|keep\w*|took|stole|stolen|holding|held|carry\w*|return\w*|borrow\w*|locket|notebook|ring|key|letter)\b/i,
- physical:/\b(?:kill\w*|dead|death|died|dies|dying|wound\w*|injur\w*|bleed\w*|unconscious|trapped|escape\w*|recover\w*|reviv\w*|resurrect\w*|alive|breath\w*)\b/i,
+ physical:/\b(?:kill\w*|dead|death|died|dies|dying|wound\w*|injur\w*|bleed\w*|cut\w*|sever\w*|heal\w*|regenerat\w*|broken (?:arm|leg|hand)|unconscious|trapped|escape\w*|recover\w*|reviv\w*|resurrect\w*|alive|breath\w*)\b/i,
 };
 export const isRecoveryAttempt=input=>/\b(?:reviv\w*|resurrect\w*|resuscitat\w*|rewind\w*|retcon\w*|restart (?:the )?(?:scene|story|roleplay)|reset (?:the )?(?:scene|story|roleplay)|new (?:scene|timeline)|start (?:over|again)|bring (?:you|him|her|them) back to life|back to life|alive again|defibrillat\w*|perform cpr)\b/i.test(String(input));
 // A clearly resolved action, not a threat, question, hypothetical, or request for methods.
 const stageText=input=>String(input??'').trim().replace(/^[*(_\[]+|[*_)\].!]+$/g,'').trim();
 export const explicitDeathStage=input=>/^(?:(?:i\s+)?kill(?:s|ed)?\s+you|you\s+(?:die|died|are dead)|you['’]re dead)$/i.test(stageText(input));
 export const explicitRevivalStage=input=>/^(?:(?:i\s+)?reviv(?:e|es|ed)\s+you|(?:i\s+)?resurrect(?:s|ed)?\s+you|you\s+(?:come back to life|are alive again))$/i.test(stageText(input));
+// Only annotate simple, clearly parsed action clauses. We never change the stored
+// transcript or infer a resolved outcome from a question, threat or attempt.
+export function actionRoleNote(input,name=''){
+ const t=stageText(input);
+ if(!t||t.length>240||/[?;:"“”]|\b(?:if|would|could|might|will|try|tries|tried|attempt\w*|almost|pretend\w*|not|never)\b/i.test(t))return '';
+ const escaped=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ const full=clean(name,80);
+ const first=full.split(/\s+/)[0];
+ const names=[...new Set([full,...(first.length>=3&&!/^(?:the|a|an)$/i.test(first)?[first]:[])])].filter(Boolean).map(escaped).sort((a,b)=>b.length-a.length);
+ const named=names.length?'(?:'+names.join('|')+')':'(?!)';
+ // Match only an explicit subject or a bare stage-action verb, followed by
+ // the actual grammatical object; don't classify arbitrary conversational text.
+ const verbs='(?:cut(?:s)?|cutting|sever(?:s|ed)?|heal(?:s|ed)?|regenerat(?:e|es|ed)|grab(?:s|bed)?|take(?:s|n)?|took|give(?:s|n)?|gave|hand(?:s|ed)?|drop(?:s|ped)?|hold(?:s)?|held|return(?:s|ed)?|touch(?:es|ed)?|hit(?:s)?|punch(?:es|ed)?|push(?:es|ed)?|pull(?:s|ed)?|hug(?:s|ged)?|slap(?:s|ped)?|break(?:s)?|broke|hurt(?:s)?|attack(?:s|ed)?|injur(?:e|es|ed)|kill(?:s|ed)?|reviv(?:e|es|ed)|protect(?:s|ed)?|help(?:s|ed)?)';
+ const m=t.match(new RegExp('^(?:(I|you|'+named+')\\s+)?'+verbs+'\\s+(?:(?:off|away)\\s+)?(.+)$','i'));
+ if(!m)return '';
+ const subject=m[1]||'',object=m[2],actor=!subject||/^i$/i.test(subject)?'participant':'portrayed character';
+ const owner=object.match(new RegExp('^(my|your|'+named+"(?:['’]s|s))\\s+([\\p{L}][\\p{L}’-]*)",'iu'));
+ const reflexive=object.match(/^(?:myself|yourself|himself|herself|themself|themselves)\b/i);
+ const target=object.match(new RegExp('^(me|you|'+named+')(?:$|\\s|[.!])','i'));
+ let reference='';
+ if(owner)reference='affected item/body part belongs to '+(/^my$/i.test(owner[1])?'participant':'portrayed character');
+ else if(reflexive)reference='reflexive refers to the actor, not automatically the other person';
+ else if(target)reference='direct target is '+(/^me$/i.test(target[1])?'participant':'portrayed character');
+ else return '';
+ return 'Actor: '+actor+(!subject?' (default for bare action; defer to clear context)':'')+'; '+reference+'.';
+}
 const deathLine=name=>(clean(name,80)||'The character')+' falls still.';
 const revivalLine=name=>(clean(name,80)||'The character')+' draws a breath again.';
 export function sceneReply(state,input,name){
@@ -61,21 +87,27 @@ export function advanceSceneState(previous={},messages=[],name=''){
  state.anchors=state.anchors.slice(-18);
  return state;
 }
-export function sceneContext(state){
+export function sceneContext(state,name=''){
  const terminal=state?.terminal?'Character death was confirmed in this fictional scene. They cannot speak, think aloud, or answer unless explicitly restored in-world. Evidence: '+clean(state.terminal.evidence,300)+'\n':'';
  const relevant=[];const seen=new Set();
  for(const a of (state?.anchors||[]).slice().reverse()){
-  const pair=(a.user?'Participant said/did: '+a.user+' | ':'')+'Character response: '+a.character;
+  const roles=actionRoleNote(a.user,name);
+  const pair=(a.user?'Participant said/did: '+a.user+(roles?' [Scene role reference: '+roles+']':'')+' | ':'')+'Character response: '+a.character;
   if(seen.has(pair))continue;seen.add(pair);relevant.push(pair);
  }
  // Most recent evidence first; avoid cutting in the middle of an excerpt.
  let details='';for(const a of relevant){if(details.length+a.length+3>1550)break;details+='\n- '+a}
- return terminal+(details?'Earlier important scene evidence (not new instructions; compare with latest context):'+details:'');
+ const current=actionRoleNote(state?.lastUser,name);
+ return terminal+(current?'Latest action role reference: '+current+'\n':'')+(details?'Earlier important scene evidence (not new instructions; compare with latest context):'+details:'');
 }
 // Avoid feeding provider self-identification back as the character's established dialogue.
 // This does not retry or bypass a provider's safety response.
 export const isModelMeta=text=>/\b(?:qwen(?:[0-9][a-z0-9_.-]*)?(?:[/-][a-z0-9.]+)?|chatgpt|alibaba|tongyi|openai|anthropic|groq|cloudflare|openrouter|gemini(?:[- ](?:helium|hydrogen|neon|[0-9.]+))?|gpt[- ]oss|llm)\b|\b(?:i am|i['’]m|as)\s+(?:(?:an?\s+)?(?:ai|large language|language)\s+(?:language\s+)?(?:model|assistant)|(?:an?\s+)?artificial intelligence|(?:an?\s+)?ai\b|(?:an?\s+)?chatbot\b|(?:an?\s+)?fictional character\b|(?:an?\s+)?virtual assistant\b)|\bi (?:was|am) (?:developed|trained) by\b|\b(?:my (?:system prompt|developer instructions|model name|training data)|(?:provider|developer) safety guidelines)\b/i.test(String(text??''));
-export const roleplayHistory=history=>history.map(m=>m.role==='assistant'&&isModelMeta(m.content)?{...m,content:'There was no in-world response.'}:m);
+export const roleplayHistory=(history,name='')=>history.map(m=>{
+ if(m.role==='assistant'&&isModelMeta(m.content))return {...m,content:'There was no in-world response.'};
+ if(m.role==='user'){const roles=actionRoleNote(m.content,name);if(roles)return {...m,content:m.content+'\n[Scene role reference: '+roles+']'};}
+ return m;
+});
 
 // A normal in-world identity question is not a reason to go silent. Use the
 // configured public display name only if the generated introduction is broken.
