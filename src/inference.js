@@ -5,7 +5,7 @@ export const GROQ_QWEN_MODEL='qwen/qwen3.8-27b';
 export const GROQ_MODELS=[GROQ_MODEL,'openai/gpt-oss-20b',GROQ_QWEN_MODEL];
 export const CLOUD_MODELS=[MODEL,'@cf/qwen/qwen3.8-27b','@cf/openai/gpt-oss-120b','@cf/meta/llama-3.3-70b-instruct-fp8-fast'];
 export const OPENROUTER_MODELS=['google/gemma-4-31b-it:free','z-ai/glm-5.3-20260816:free'];
-export const GEMINI_MODELS=['gemini-helium','gemini-4-hydrogen','gemini-3.5-flash-lite'];
+export const GEMINI_MODELS=['gemini-3.8-flash','gemini-helium','gemini-4-hydrogen','gemini-3.5-flash-lite'];
 const extras={openrouter:OPENROUTER_MODELS,gemini:GEMINI_MODELS};
 export function modelChoices(env,local={}){
  return [{provider:'groq',models:[...new Set([providerModel(env,'groq'),...GROQ_MODELS])],configured:!!env.GROQ_API_KEY},
@@ -37,14 +37,14 @@ export function groqFailure(status,payload){
 
 export function providerPlan(env,mode,local={}){
  const providers=[];
- if(mode!=='local'){if(env.GROQ_API_KEY)providers.push('groq');if(env.AI)providers.push('cloud')}
+ if(mode!=='local'){if(env.GEMINI_API_KEY)providers.push('gemini');if(env.GROQ_API_KEY){providers.push('groq');if(providerModel(env,'groq')!==GROQ_QWEN_MODEL)providers.push('groq-qwen')}if(env.AI)providers.push('cloud')}
  if((mode==='local'||mode==='auto')&&local.online&&!local.busy)providers.push('local');
  return providers;
 }
 export function providerModel(env,provider,local={}){
- return provider==='groq'?env.GROQ_MODEL||GROQ_MODEL:provider==='local'?local.model||'':provider==='cloud'?env.CLOUDFLARE_MODEL||env.QWEN_MODEL||MODEL:provider==='gemini'?env.GEMINI_MODEL||GEMINI_MODELS[0]:provider==='openrouter'?OPENROUTER_MODELS[0]:'';
+ return provider==='groq-qwen'?GROQ_QWEN_MODEL:provider==='groq'?env.GROQ_MODEL||GROQ_MODEL:provider==='local'?local.model||'':provider==='cloud'?env.CLOUDFLARE_MODEL||env.QWEN_MODEL||MODEL:provider==='gemini'?env.GEMINI_MODEL||GEMINI_MODELS[0]:provider==='openrouter'?OPENROUTER_MODELS[0]:'';
 }
-export function cloudSettings(env){return {groqConfigured:!!env.GROQ_API_KEY,groqModel:env.GROQ_MODEL||GROQ_MODEL,cloudModel:providerModel(env,'cloud'),cloudConfigured:!!env.AI,openrouterConfigured:!!env.OPENROUTER_API_KEY,geminiConfigured:!!env.GEMINI_API_KEY};}
+export function cloudSettings(env){return {groqConfigured:!!env.GROQ_API_KEY,groqModel:env.GROQ_MODEL||GROQ_MODEL,cloudModel:providerModel(env,'cloud'),cloudConfigured:!!env.AI,openrouterConfigured:!!env.OPENROUTER_API_KEY,geminiConfigured:!!env.GEMINI_API_KEY,geminiModel:providerModel(env,'gemini'),qwenModel:GROQ_QWEN_MODEL};}
 export function groqTransport(env,useGateway=true){
  const base='https://api.groq.com/openai/v1/chat/completions';
  const headers={Authorization:'Bearer '+env.GROQ_API_KEY,'Content-Type':'application/json'};
@@ -63,9 +63,10 @@ export async function* inferWithFallback(env,messages,signal,choice,options={}){
   let started=false;
   try{
    const model=choice.model||providerModel(env,provider,choice.local);
-   for await(const delta of infer(env,messages,signal,{...options,provider,model})){
+   const transportProvider=provider==='groq-qwen'?'groq':provider;
+   for await(const delta of infer(env,messages,signal,{...options,provider:transportProvider,model})){
     if(signal?.aborted)return;
-    if(!started){started=true;yield {provider,model}}
+    if(!started){started=true;yield {provider:transportProvider,model}}
     yield {delta};
    }
    if(signal?.aborted)return;
@@ -124,7 +125,7 @@ export async function* infer(env,messages,signal,options={}){
   if(!key||!extras[provider].includes(model))throw new Error(label+' is not configured for this model.');
   const url=gemini?'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions':'https://openrouter.ai/api/v1/chat/completions';
   const payload={model,messages,stream:true,max_tokens:Math.max(options.maxTokens||700,768),temperature:0.75,top_p:0.9};
-  if(gemini)payload.reasoning_effort=model==='gemini-4-hydrogen'?'low':'minimal';
+  if(gemini)payload.reasoning_effort=model==='gemini-4-hydrogen'||model==='gemini-3.8-flash'?'low':'minimal';
   else payload.provider={data_collection:'deny',zdr:true,max_price:{prompt:0,completion:0}};
   const init={method:'POST',redirect:'manual',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(payload),signal};
   let response;

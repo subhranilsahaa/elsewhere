@@ -165,3 +165,11 @@ html.chat-view,html.chat-view body,html.chat-view #app{height:100%;min-height:0;
 
 /* Keep model comparison controls within the mobile modal. */
 #eval-other-field[hidden]{display:none}#eval-provider,#eval-other{width:100%;max-width:100%}#eval-results details{margin-top:14px;overflow-wrap:anywhere}#eval-results pre{overflow-wrap:anywhere}
+
+/* Persona import validation and schema example */
+.persona-hint{margin:0 0 8px;color:var(--muted);font-size:12px;line-height:1.55}
+.persona-tools{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px;align-items:center}
+.persona-tools .btn{white-space:normal;text-align:center;text-decoration:none;font-size:12px}
+.persona-feedback{padding:10px 12px;margin:0 0 8px;border:1px solid var(--line);background:var(--surface);border-radius:12px;color:var(--text);font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+#persona-form .errors{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:520px){.persona-tools .btn{flex:1 1 130px;min-width:0}}

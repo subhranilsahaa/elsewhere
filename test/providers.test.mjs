@@ -6,12 +6,12 @@ const msg=[{role:'user',content:'Hello'}];
 const collect=async(iter)=>{const out=[];for await(const event of iter)out.push(event);return out};
 const sse=(payload)=>new Response(payload,{headers:{'Content-Type':'text/event-stream'}});
 test('provider selection respects modes and configuration',()=>{
- assert.deepEqual(providerPlan(env,'cloud',{online:true}),['groq','cloud']);
- assert.deepEqual(providerPlan(env,'auto',{online:true}),['groq','cloud','local']);
+ assert.deepEqual(providerPlan(env,'cloud',{online:true}),['groq','groq-qwen','cloud']);
+ assert.deepEqual(providerPlan(env,'auto',{online:true}),['groq','groq-qwen','cloud','local']);
  assert.deepEqual(providerPlan(env,'local',{online:true}),['local']);
  assert.deepEqual(providerPlan(env,'local',{online:false}),[]);
  assert.deepEqual(providerPlan({AI:env.AI},'cloud'),['cloud']);
- assert.deepEqual(providerPlan(env,'auto',{online:true,busy:true}),['groq','cloud']);
+ assert.deepEqual(providerPlan(env,'auto',{online:true,busy:true}),['groq','groq-qwen','cloud']);
  assert.equal(providerModel(env,'groq'),GROQ_MODEL);
  assert.equal(cloudSettings(env).groqConfigured,true);
  assert.ok(!JSON.stringify(cloudSettings(env)).includes(env.GROQ_API_KEY));
@@ -95,11 +95,11 @@ test('Gemma fallback has provider-compatible parameters and preserves existing o
  assert.equal(providerModel({...config,QWEN_MODEL:'legacy'},'cloud'),'legacy');
  assert.equal(providerModel({...config,QWEN_MODEL:'legacy',CLOUDFLARE_MODEL:MODEL},'cloud'),MODEL);
 });
-test('new keys are evaluation-only: normal inference never routes conversation data to them',()=>{
+test('Gemini is primary; OpenRouter remains evaluation-only',()=>{
  const config={...env,GEMINI_API_KEY:'gemini-secret-test',OPENROUTER_API_KEY:'router-secret-test'};
- assert.deepEqual(providerPlan(config,'cloud'),['groq','cloud']);
- assert.deepEqual(providerPlan(config,'auto',{online:true}),['groq','cloud','local']);
- assert.deepEqual(providerPlan({GEMINI_API_KEY:'x',OPENROUTER_API_KEY:'y'},'cloud'),[]);
+ assert.deepEqual(providerPlan(config,'cloud'),['gemini','groq','groq-qwen','cloud']);
+ assert.deepEqual(providerPlan(config,'auto',{online:true}),['gemini','groq','groq-qwen','cloud','local']);
+ assert.deepEqual(providerPlan({GEMINI_API_KEY:'x',OPENROUTER_API_KEY:'y'},'cloud'),['gemini']);
  assert.equal(evaluationSelection(config,{},'gemini',GEMINI_MODELS[0]).configured,true);
  assert.equal(evaluationSelection(env,{},'gemini',GEMINI_MODELS[0]).configured,false);
  assert.equal(evaluationSelection(config,{},'openrouter','z-ai/glm-5.3'),null);
@@ -109,7 +109,7 @@ test('new keys are evaluation-only: normal inference never routes conversation d
 });
 test('Gemini uses the official server-side API, exact selected model and visible text only',async()=>{
  const model=GEMINI_MODELS[0],config={GEMINI_API_KEY:'mock-gemini-key'};
- const mock=async(url,init)=>{assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');assert.equal(init.headers.Authorization,'Bearer mock-gemini-key');assert.equal(init.redirect,'manual');const b=JSON.parse(init.body);assert.equal(b.model,model);assert.equal(b.reasoning_effort,'minimal');assert.equal(b.stream,true);assert.ok(b.max_tokens<=768);return sse('data: {"choices":[{"delta":{"reasoning_content":"private"}}]}\n\ndata: {"choices":[{"delta":{"content":"In-world reply"}}]}\n\ndata: [DONE]\n\n')};
+ const mock=async(url,init)=>{assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');assert.equal(init.headers.Authorization,'Bearer mock-gemini-key');assert.equal(init.redirect,'manual');const b=JSON.parse(init.body);assert.equal(b.model,model);assert.equal(b.reasoning_effort,'low');assert.equal(b.stream,true);assert.ok(b.max_tokens<=768);return sse('data: {"choices":[{"delta":{"reasoning_content":"private"}}]}\n\ndata: {"choices":[{"delta":{"content":"In-world reply"}}]}\n\ndata: [DONE]\n\n')};
  const choice={provider:'gemini',model,nextProvider:async()=>null};
  assert.deepEqual(await collect(inferWithFallback(config,msg,undefined,choice,{fetch:mock,maxTokens:420})),[{provider:'gemini',model},{delta:'In-world reply'}]);
 });
@@ -123,4 +123,14 @@ test('OpenRouter limits routing to free non-training endpoints and never follows
 test('explicit model evaluation never silently substitutes another model',async()=>{
  const choice={provider:'openrouter',model:OPENROUTER_MODELS[0],nextProvider:async()=>null};
  await assert.rejects(()=>collect(inferWithFallback({OPENROUTER_API_KEY:'mock-key'},msg,undefined,choice,{fetch:async()=>new Response('private upstream error',{status:429})})),/HTTP 429/);
+});
+
+test('Gemini quota and GPT quota fall through to Qwen with actual Groq label',async()=>{
+ const config={...env,GEMINI_API_KEY:'mock-gemini'};
+ const routes=providerPlan(config,'cloud'),used=[];
+ const choice={provider:routes.shift(),nextProvider:async()=>routes.shift()};
+ const fetch=async(url,init)=>{const b=JSON.parse(init.body);used.push(b.model);if(b.model!==GROQ_QWEN_MODEL)return new Response('quota',{status:429});return sse('data: {"choices":[{"delta":{"content":"In character."}}]}\n\ndata: [DONE]\n\n')};
+ assert.deepEqual(await collect(inferWithFallback(config,msg,undefined,choice,{fetch})),[{provider:'groq',model:GROQ_QWEN_MODEL},{delta:'In character.'}]);
+ assert.deepEqual(used,[GEMINI_MODELS[0],GROQ_MODEL,GROQ_QWEN_MODEL]);
+ assert.deepEqual(providerPlan({...env,GROQ_MODEL:GROQ_QWEN_MODEL},'cloud'),['groq','cloud']);
 });

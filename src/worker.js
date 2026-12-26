@@ -49,9 +49,10 @@ async function chooseProvider(env,sql,owner,req,{evaluation=false,groqOnly=false
   while(candidates.length){
    const p=candidates.shift();
    try{
-    if(p==='groq'){if(!evaluation){await rate(sql,'groq-ip:'+ip,90,86400);await rate(sql,'groq-session:'+owner,60,86400)}await rate(sql,'groq-global'+((explicit?.model||providerModel(env,p,local))==='qwen/qwen3.8-27b'?'':':'+(explicit?.model||providerModel(env,p,local))),90,86400)}
+    if(p==='groq'||p==='groq-qwen'){const model=explicit?.model||providerModel(env,p,local),suffix=model==='qwen/qwen3.8-27b'?':qwen':'';if(!evaluation){await rate(sql,'groq-ip'+suffix+':'+ip,90,86400);await rate(sql,'groq-session'+suffix+':'+owner,60,86400)}await rate(sql,'groq-global'+(suffix?'':':'+model),90,86400)}
     else if(p==='cloud'){if(!evaluation){await rate(sql,'ip:'+ip,45,86400);await rate(sql,'session:'+owner,40,86400)}await rate(sql,'global',60,86400)}
-    else if(p==='openrouter'||p==='gemini'){if(!evaluation)fail(403,'Provider is restricted to private evaluation.');await rate(sql,p+'-eval-global',p==='openrouter'?45:40,86400)}
+    else if(p==='gemini'){if(!evaluation){await rate(sql,'gemini-ip:'+ip,40,86400);await rate(sql,'gemini-session:'+owner,30,86400)}await rate(sql,'gemini-eval-global',40,86400)}
+    else if(p==='openrouter'){if(!evaluation)fail(403,'Provider is restricted to private evaluation.');await rate(sql,'openrouter-eval-global',45,86400)}
     else{await rate(sql,'local-session:'+owner,100,86400);await rate(sql,'local-global',150,86400)}
     return p;
    }catch(e){if(e.status!==429)throw e}
