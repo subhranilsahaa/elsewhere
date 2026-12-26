@@ -89,7 +89,7 @@ function conditionContext(state,name){
  const physical=entries.length?'Active unresolved physical state: '+entries.join('; ')+'. Respect the resulting loss of function; no use of unavailable body parts, effortless recovery, or assumed healing.\n':'';
  const action=parsedStageAction(state?.lastUser,name);
  const acute=action?.actor==='participant'&&action.affected==='portrayed character'&&/^(?:cut|sever|remov|hit|punch|kick|strik|struck|push|slap|break|broke|fractur|hurt|attack|injur|kill)/.test(action.verb);
- const immediate=acute?'Immediate provocation or fictional harm: react to the actual event first, proportionately and non-graphically. Let pain, shock, anger, fear, self-protection or wounded pride take priority over a habitual gimmick or routine banter.\n':'';
+ const immediate=acute?'Immediate provocation or fictional harm: react to the actual event first, proportionately and non-graphically. Show the immediate bodily or emotional impact, then let speech or an urgent action follow. No clever slogan, invitation to escalate, routine question or polished monologue. Keep it character-specific and non-graphic.\n':'';
  const conflict=state?.aggression?'Conflict evidence: '+(state.aggression>1?'repeated direct aggression':'direct aggression')+' by the participant toward the character. Past harm may affect trust and priorities. Do not minimize it or make it a professional metaphor; consider the character’s response and credible repair. A change of topic is not forgiveness.\n':'';
  return immediate+physical+conflict;
 }

@@ -37,7 +37,7 @@ test('affect derives from the character, not participant emotion, or hypothetica
  assert.match(sceneContext(state,name),/Recent character-expressed affect/);
 });
 test('apology is not forgiveness; old conflicting relationship evidence persists but short-lived affect expires',()=>{
- let state=advanceSceneState({},[...pair('I betrayed you.','I am angry.'),...pair('I am sorry.','I need time.',3)],name);
+ let state=advanceSceneState({},[...pair('I betrayed you.','I am angry.'),...pair('Sorry. Can we forget what happened?','I need time.',3)],name);
  assert.equal(state.emotion.version,EMOTION_VERSION);
  assert.match(sceneContext(state,name),/attempted repair \(not forgiveness\)/);
  assert.match(sceneContext(state,name),/tension\/mistreatment/);

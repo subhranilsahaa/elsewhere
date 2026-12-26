@@ -24,7 +24,7 @@ export function turnDirection(input){
 const nonEvent=/[?]|\b(?:if|would|could|might|pretend|imagine|suppose|not|never|didn['’]t|don['’]t)\b/i;
 const relationshipSignals={
  conflict:/\b(?:i (?:betrayed|lied to|tricked|abandoned|hate|threatened|insulted) you|you(?:'re|’re| are) (?:pathetic|worthless|a liar|an idiot|stupid|a coward|a joke|useless|a fraud|a loser|a fool)|you (?:suck|disgust me)|i will (?:hurt|betray) you)\b/i,
- repair:/\b(?:i(?:'m|’m| am) sorry|i apologize|forgive me|my fault|i regret (?:it|what i did)|i want to make amends)\b/i,
+ repair:/(?:^sorry[.!\s]*$|\b(?:i(?:'m|’m| am) sorry|i apologize|forgive me|my fault|i regret (?:it|what i did)|i want to make amends)\b)/i,
  warmth:/\b(?:thank you|thanks|i (?:trust|appreciate|admire|respect|like|care about) you|i(?:'m|’m| am) proud of you|you(?:'re|’re| are) (?:kind|amazing|wonderful|incredible)|i(?:'m|’m| am) here for you)\b/i,
  disclosure:/\b(?:i(?:'m|’m| am)|i feel|i have been|i(?:'ve|’ve) been) (?:really |so |very )?(?:sad|lonely|scared|afraid|worried|hurt|excited|happy|proud|nervous|ashamed|upset|exhausted)\b/i,
 };
@@ -43,7 +43,7 @@ function characterSignals(text,name){
  const names=[...new Set([name,name?.split(/\s+/)[0]])].filter(Boolean).map(escape);
  const subject=['he','she','they',...names].join('|');
  const out=[];
- for(const sentence of String(text??'').split(/[.!?\n]+/).slice(0,12)){
+ for(const sentence of (String(text??'').match(/[^.!?\n]+[.!?]?/g)||[]).slice(0,12)){
   if(nonEvent.test(sentence)||/\b(?:you(?:'re|’re| are)|your feelings|you feel)\b/i.test(sentence))continue;
   for(const [kind,words] of Object.entries(emotionWords)){
    const pattern=new RegExp('(?:^|[\\s*"“])(?:I(?:[’\']m| am| feel| felt| was)?\\s+|(?:'+subject+')(?:\\s+(?:is|was|feels?|felt|looks?))?\\s+)(?:\\s*(?:really|very|so|visibly|quietly|slightly|still|deeply|a little)\\s+)?(?:'+words+')\\b','i');
@@ -62,8 +62,12 @@ export function advanceEmotion(previous,messages,name,{action,ignoreReply}={}){
    state.turn++;state.lastUser=clean(m.content,250);
    if(isFreshScene(m.content)){state.relationship={};state.affect=[];continue}
    const t=stage(m.content),a=action?.(m.content,name);
-   if(nonEvent.test(t))continue;
-   for(const [kind,regex] of Object.entries(relationshipSignals))if(regex.test(t))state.relationship[kind]={turn:state.turn,excerpt:clean(t)};
+   // Keep independent, asserted statements even when the same message ends
+   // with a question. An apology followed by a question is still an apology.
+   for(const statement of t.match(/[^.!?]+[.!?]?/g)||[]){
+    if(nonEvent.test(statement))continue;
+    for(const [kind,regex] of Object.entries(relationshipSignals))if(regex.test(statement.trim()))state.relationship[kind]={turn:state.turn,excerpt:clean(statement)};
+   }
    if(a?.actor==='participant'&&a.affected==='portrayed character'){
     if(/^(?:cut|sever|hit|punch|kick|strik|struck|push|slap|break|broke|fractur|hurt|attack|injur|kill|remov)/.test(a.verb))state.relationship.conflict={turn:state.turn,excerpt:clean(t)};
     if(/^(?:help|protect|hug|heal|regenerat|regrow|restor|reviv)/.test(a.verb))state.relationship.warmth={turn:state.turn,excerpt:clean(t)};
