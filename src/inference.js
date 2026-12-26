@@ -1,6 +1,25 @@
 import {bridgeStub} from './local-bridge.js';
-export const MODEL='@cf/qwen/qwen3.8-27b';
-export const GROQ_MODEL='qwen/qwen3.8-27b';
+export const MODEL='@cf/google/gemma-4-26b-a4b-it';
+export const GROQ_MODEL='openai/gpt-oss-120b';
+export const GROQ_QWEN_MODEL='qwen/qwen3.8-27b';
+export const GROQ_MODELS=[GROQ_MODEL,'openai/gpt-oss-20b',GROQ_QWEN_MODEL];
+export const CLOUD_MODELS=[MODEL,'@cf/qwen/qwen3.8-27b','@cf/openai/gpt-oss-120b','@cf/meta/llama-3.3-70b-instruct-fp8-fast'];
+export const OPENROUTER_MODELS=['google/gemma-4-31b-it:free','z-ai/glm-5.3-20260816:free'];
+export const GEMINI_MODELS=['gemini-helium','gemini-4-hydrogen','gemini-3.5-flash-lite'];
+const extras={openrouter:OPENROUTER_MODELS,gemini:GEMINI_MODELS};
+export function modelChoices(env,local={}){
+ return [{provider:'groq',models:[...new Set([providerModel(env,'groq'),...GROQ_MODELS])],configured:!!env.GROQ_API_KEY},
+ {provider:'cloud',models:[...new Set([providerModel(env,'cloud'),...CLOUD_MODELS])],configured:!!env.AI},
+ {provider:'openrouter',models:OPENROUTER_MODELS,configured:!!env.OPENROUTER_API_KEY},
+ {provider:'gemini',models:GEMINI_MODELS,configured:!!env.GEMINI_API_KEY},
+ {provider:'local',models:local.model?[local.model]:[],configured:!!local.online&&!local.busy}];
+}
+export function evaluationSelection(env,local,provider,model){
+ if(!provider||provider==='auto')return model?null:{provider:'auto'};
+ const option=modelChoices(env,local).find(x=>x.provider===provider);
+ if(!option||!option.models.includes(model))return null;
+ return {provider,model,configured:option.configured};
+}
 export class GroqError extends Error {
  constructor(status,reason){super('Groq '+reason);this.status=status;this.reason=reason;}
 }
@@ -23,9 +42,9 @@ export function providerPlan(env,mode,local={}){
  return providers;
 }
 export function providerModel(env,provider,local={}){
- return provider==='groq'?env.GROQ_MODEL||GROQ_MODEL:provider==='local'?local.model||'':provider==='cloud'?env.QWEN_MODEL||MODEL:'';
+ return provider==='groq'?env.GROQ_MODEL||GROQ_MODEL:provider==='local'?local.model||'':provider==='cloud'?env.CLOUDFLARE_MODEL||env.QWEN_MODEL||MODEL:provider==='gemini'?env.GEMINI_MODEL||GEMINI_MODELS[0]:provider==='openrouter'?OPENROUTER_MODELS[0]:'';
 }
-export function cloudSettings(env){return {groqConfigured:!!env.GROQ_API_KEY,groqModel:env.GROQ_MODEL||GROQ_MODEL,cloudModel:env.QWEN_MODEL||MODEL,cloudConfigured:!!env.AI};}
+export function cloudSettings(env){return {groqConfigured:!!env.GROQ_API_KEY,groqModel:env.GROQ_MODEL||GROQ_MODEL,cloudModel:providerModel(env,'cloud'),cloudConfigured:!!env.AI,openrouterConfigured:!!env.OPENROUTER_API_KEY,geminiConfigured:!!env.GEMINI_API_KEY};}
 export function groqTransport(env,useGateway=true){
  const base='https://api.groq.com/openai/v1/chat/completions';
  const headers={Authorization:'Bearer '+env.GROQ_API_KEY,'Content-Type':'application/json'};
@@ -43,9 +62,10 @@ export async function* inferWithFallback(env,messages,signal,choice,options={}){
  while(provider){
   let started=false;
   try{
-   for await(const delta of infer(env,messages,signal,{...options,provider})){
+   const model=choice.model||providerModel(env,provider,choice.local);
+   for await(const delta of infer(env,messages,signal,{...options,provider,model})){
     if(signal?.aborted)return;
-    if(!started){started=true;yield {provider,model:providerModel(env,provider,choice.local)}}
+    if(!started){started=true;yield {provider,model}}
     yield {delta};
    }
    if(signal?.aborted)return;
@@ -54,7 +74,7 @@ export async function* inferWithFallback(env,messages,signal,choice,options={}){
   }catch(e){
    if(started||signal?.aborted)throw e;
    provider=await choice.nextProvider();
-   if(!provider)throw new Error('All available inference providers failed.');
+   if(!provider){if(choice.model)throw e;throw new Error('All available inference providers failed.');}
   }
  }
 }
@@ -75,10 +95,11 @@ export async function* infer(env,messages,signal,options={}){
 
  if(options.provider==='groq'){
   if(!env.GROQ_API_KEY)throw Error('Groq is not configured.');
-  const model=env.GROQ_MODEL||GROQ_MODEL;
+  const model=options.model||providerModel(env,'groq');
   const payload={model,messages,stream:true,max_completion_tokens:options.maxTokens||700,temperature:0.75,top_p:0.9};
   // Roleplay needs fast dialogue rather than hidden reasoning tokens. Other models may not support this option.
-  if(model===GROQ_MODEL)payload.reasoning_effort='none';
+  if(model===GROQ_QWEN_MODEL){payload.reasoning_effort='none';payload.reasoning_format='hidden'}
+  if(/^openai\/gpt-oss-(120b|20b)$/.test(model)){payload.reasoning_effort='low';payload.include_reasoning=false;payload.max_completion_tokens=Math.max(payload.max_completion_tokens,768)}
   async function request(useGateway){
    const transport=groqTransport(env,useGateway);
    const init={method:'POST',redirect:'manual',headers:transport.headers,body:JSON.stringify(payload),signal};
@@ -97,9 +118,27 @@ export async function* infer(env,messages,signal,options={}){
   for await(const delta of parseSSE(response.body)){if(signal?.aborted)break;yield delta}
   return;
  }
+ if(options.provider==='gemini'||options.provider==='openrouter'){
+  const provider=options.provider,gemini=provider==='gemini',label=gemini?'Gemini':'OpenRouter';
+  const model=options.model||providerModel(env,provider),key=gemini?env.GEMINI_API_KEY:env.OPENROUTER_API_KEY;
+  if(!key||!extras[provider].includes(model))throw new Error(label+' is not configured for this model.');
+  const url=gemini?'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions':'https://openrouter.ai/api/v1/chat/completions';
+  const payload={model,messages,stream:true,max_tokens:Math.max(options.maxTokens||700,768),temperature:0.75,top_p:0.9};
+  if(gemini)payload.reasoning_effort=model==='gemini-4-hydrogen'?'low':'minimal';
+  else payload.provider={data_collection:'deny',zdr:true,max_price:{prompt:0,completion:0}};
+  const init={method:'POST',redirect:'manual',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(payload),signal};
+  let response;
+  try{response=await (options.fetch||fetch)(url,init)}catch{throw new Error(label+' network request failed.')}
+  if(!response.ok||!response.body){try{await response.body?.cancel()}catch{}throw new Error(label+' request failed (HTTP '+response.status+').'+(response.status===429?' Rate limit or quota reached.':provider==='openrouter'&&response.status===404?' No eligible free privacy-filtered route.':''))}
+  for await(const delta of parseSSE(response.body)){if(signal?.aborted)break;yield delta}
+  return;
+ }
  if(!env.AI)throw Error('Inference is not configured.');
- const model=env.QWEN_MODEL||MODEL;
- const params={messages,stream:true,max_completion_tokens:options.maxTokens||700,temperature:0.75,top_p:0.9,reasoning_effort:'low',store:false};
+ const model=options.model||providerModel(env,'cloud');
+ const params={messages,stream:true,max_completion_tokens:options.maxTokens||700,temperature:0.75,top_p:0.9,store:false};
+ if(model.startsWith('@cf/qwen/'))params.reasoning_effort='low';
+ if(model.startsWith('@cf/google/gemma-4'))params.chat_template_kwargs={enable_thinking:false};
+ if(model.startsWith('@cf/openai/gpt-oss')){params.reasoning_effort='low';params.max_completion_tokens=Math.max(params.max_completion_tokens,768)}
  const stream=await env.AI.run(model,params);
  if(stream?.getReader){for await(const delta of parseSSE(stream)){if(signal?.aborted)break;yield delta}}
  else {const delta=extractDelta(stream);if(delta&&!signal?.aborted)yield delta}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GROQ_MODEL,MODEL,groqFailure,groqTransport} from '../src/inference.js';
+import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GROQ_MODEL,GROQ_QWEN_MODEL,MODEL,GEMINI_MODELS,OPENROUTER_MODELS,modelChoices,evaluationSelection,groqFailure,groqTransport} from '../src/inference.js';
 const env={GROQ_API_KEY:'mock-test-key',AI:{run:async()=>({response:'CF fallback'})}};
 const msg=[{role:'user',content:'Hello'}];
 const collect=async(iter)=>{const out=[];for await(const event of iter)out.push(event);return out};
@@ -22,7 +22,7 @@ test('Groq uses server-side authorization, chat stream and dialogue-efficient se
   assert.equal(init.headers.Authorization,'Bearer mock-test-key');
   assert.equal(init.redirect,'manual');
   const b=JSON.parse(init.body);
-  assert.equal(b.model,GROQ_MODEL);assert.equal(b.reasoning_effort,'none');assert.equal(b.stream,true);assert.equal(b.max_completion_tokens,700);
+  assert.equal(b.model,GROQ_MODEL);assert.equal(b.reasoning_effort,'low');assert.equal(b.include_reasoning,false);assert.equal(b.stream,true);assert.equal(b.max_completion_tokens,768);
   return sse('data: {"choices":[{"delta":{"reasoning":"hidden"}}]}\n\ndata: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: [DONE]\n\n');
  };
  assert.deepEqual(await collect(infer(env,msg,undefined,{provider:'groq',fetch:mock})),['Hi']);
@@ -80,4 +80,47 @@ test('direct transport wins; gateway only retries on pre-response network error,
 });
 test('redirect responses fail closed without forwarding credentials',async()=>{
  let n=0;await assert.rejects(()=>collect(infer(env,msg,undefined,{provider:'groq',fetch:async()=>{n++;return new Response(null,{status:302,headers:{Location:'https://other.invalid'}})}})),/unexpected redirect/);assert.equal(n,1);
+});
+
+test('legacy Qwen remains selectable with reasoning disabled',async()=>{
+ const answer=await collect(infer(env,msg,undefined,{provider:'groq',model:GROQ_QWEN_MODEL,maxTokens:420,fetch:async(url,init)=>{
+  const b=JSON.parse(init.body);assert.equal(b.model,GROQ_QWEN_MODEL);assert.equal(b.reasoning_effort,'none');assert.equal(b.reasoning_format,'hidden');assert.equal(b.max_completion_tokens,420);return sse('data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n')
+ }}));assert.deepEqual(answer,['Hello']);
+});
+test('Gemma fallback has provider-compatible parameters and preserves existing override',async()=>{
+ const calls=[],config={AI:{run:async(model,b)=>{calls.push({model,b});return {response:'Hi'}}}};
+ assert.deepEqual(await collect(infer(config,msg,undefined,{provider:'cloud',maxTokens:420})),['Hi']);
+ assert.equal(calls[0].model,MODEL);assert.equal(calls[0].b.max_completion_tokens,420);assert.equal(calls[0].b.reasoning_effort,undefined);
+ assert.equal(calls[0].b.chat_template_kwargs.enable_thinking,false);assert.equal(calls[0].b.store,false);
+ assert.equal(providerModel({...config,QWEN_MODEL:'legacy'},'cloud'),'legacy');
+ assert.equal(providerModel({...config,QWEN_MODEL:'legacy',CLOUDFLARE_MODEL:MODEL},'cloud'),MODEL);
+});
+test('new keys are evaluation-only: normal inference never routes conversation data to them',()=>{
+ const config={...env,GEMINI_API_KEY:'gemini-secret-test',OPENROUTER_API_KEY:'router-secret-test'};
+ assert.deepEqual(providerPlan(config,'cloud'),['groq','cloud']);
+ assert.deepEqual(providerPlan(config,'auto',{online:true}),['groq','cloud','local']);
+ assert.deepEqual(providerPlan({GEMINI_API_KEY:'x',OPENROUTER_API_KEY:'y'},'cloud'),[]);
+ assert.equal(evaluationSelection(config,{},'gemini',GEMINI_MODELS[0]).configured,true);
+ assert.equal(evaluationSelection(env,{},'gemini',GEMINI_MODELS[0]).configured,false);
+ assert.equal(evaluationSelection(config,{},'openrouter','z-ai/glm-5.3'),null);
+ assert.equal(evaluationSelection(config,{},'groq','untrusted-model'),null);
+ assert.equal(evaluationSelection(config,{},'auto','bogus'),null);
+ assert.ok(!JSON.stringify(modelChoices(config)).includes('secret-test'));
+});
+test('Gemini uses the official server-side API, exact selected model and visible text only',async()=>{
+ const model=GEMINI_MODELS[0],config={GEMINI_API_KEY:'mock-gemini-key'};
+ const mock=async(url,init)=>{assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');assert.equal(init.headers.Authorization,'Bearer mock-gemini-key');assert.equal(init.redirect,'manual');const b=JSON.parse(init.body);assert.equal(b.model,model);assert.equal(b.reasoning_effort,'minimal');assert.equal(b.stream,true);assert.ok(b.max_tokens<=768);return sse('data: {"choices":[{"delta":{"reasoning_content":"private"}}]}\n\ndata: {"choices":[{"delta":{"content":"In-world reply"}}]}\n\ndata: [DONE]\n\n')};
+ const choice={provider:'gemini',model,nextProvider:async()=>null};
+ assert.deepEqual(await collect(inferWithFallback(config,msg,undefined,choice,{fetch:mock,maxTokens:420})),[{provider:'gemini',model},{delta:'In-world reply'}]);
+});
+test('OpenRouter limits routing to free non-training endpoints and never follows redirects',async()=>{
+ const model=OPENROUTER_MODELS[0],config={OPENROUTER_API_KEY:'mock-openrouter-key'};
+ const mock=async(url,init)=>{assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');assert.equal(init.headers.Authorization,'Bearer mock-openrouter-key');assert.equal(init.redirect,'manual');const b=JSON.parse(init.body);assert.equal(b.model,model);assert.deepEqual(b.provider,{data_collection:'deny',zdr:true,max_price:{prompt:0,completion:0}});return sse('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n')};
+ assert.deepEqual(await collect(infer(config,msg,undefined,{provider:'openrouter',model,fetch:mock})),['Hi']);
+ await assert.rejects(()=>collect(infer(config,msg,undefined,{provider:'openrouter',model:'paid/model',fetch:()=>{throw Error('unexpected request')}})),/not configured/);
+ await assert.rejects(()=>collect(infer(config,msg,undefined,{provider:'openrouter',model,fetch:async()=>new Response(null,{status:302,headers:{Location:'https://other.invalid'}})})),/HTTP 302/);
+});
+test('explicit model evaluation never silently substitutes another model',async()=>{
+ const choice={provider:'openrouter',model:OPENROUTER_MODELS[0],nextProvider:async()=>null};
+ await assert.rejects(()=>collect(inferWithFallback({OPENROUTER_API_KEY:'mock-key'},msg,undefined,choice,{fetch:async()=>new Response('private upstream error',{status:429})})),/HTTP 429/);
 });

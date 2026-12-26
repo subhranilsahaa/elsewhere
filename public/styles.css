@@ -162,3 +162,6 @@ html.chat-view,html.chat-view body,html.chat-view #app{height:100%;min-height:0;
 .chat-option-list{display:grid;gap:9px}.chat-option-list .btn{justify-content:center;min-height:44px}
 .modal .chat-option-note{font-size:12px;color:var(--muted);margin-bottom:0}
 @media(max-width:620px){.history-owned-row{display:block}.history-owned-actions{margin-top:12px;justify-content:flex-end}.history-owned-row>.admin-row{width:100%}}
+
+/* Keep model comparison controls within the mobile modal. */
+#eval-other-field[hidden]{display:none}#eval-provider,#eval-other{width:100%;max-width:100%}#eval-results details{margin-top:14px;overflow-wrap:anywhere}#eval-results pre{overflow-wrap:anywhere}
