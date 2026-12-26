@@ -11,7 +11,7 @@ cd android
 gradle testDebugUnitTest lintDebug assembleDebug
 ```
 
-The installable, debug-signed APK is `app/build/outputs/apk/debug/app-debug.apk`. The Android-only branch has a GitHub Actions workflow that runs unit tests, lint, builds and verifies the APK. Download the artifact from a successful run. A debug signature is not a permanent Play Store signing key; plan production signing before distributing broadly or publishing updates.
+The installable, debug-signed APK is `app/build/outputs/apk/debug/app-debug.apk`. The Android-only branch has a GitHub Actions workflow that runs unit tests, lint, builds and verifies the APK. Download the artifact from a successful run or the APK and SHA-256 checksum from the repository's Android preview prerelease. The workflow publishes a distinct preview tag for each verified build. A debug signature is not a permanent Play Store signing key; plan production signing before distributing broadly or publishing updates.
 
 ## Functionality
 

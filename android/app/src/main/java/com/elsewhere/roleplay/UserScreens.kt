@@ -97,7 +97,8 @@ import kotlinx.coroutines.withContext
     Column(Modifier.fillMaxSize()) {
         PageHeader("Discover",menu,wide) { Ghost("History",{vm.navigate(Page.HISTORY)}) }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val columns = if (maxWidth < 360.dp) 1 else if (maxWidth >= 1000.dp) 3 else 2
+            val availableWidth = maxWidth
+            val columns = if (availableWidth < 360.dp) 1 else if (availableWidth >= 1000.dp) 3 else 2
             LazyVerticalGrid(columns = GridCells.Fixed(columns), state = grid, contentPadding = PaddingValues(13.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -109,8 +110,8 @@ import kotlinx.coroutines.withContext
                         }
                         Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
                             Text("●  A world beyond yours", color = Muted, fontSize = 12.sp)
-                            Text("Every story\nstarts elsewhere.", fontWeight = FontWeight.Bold, fontSize = if (maxWidth < 400.dp) 36.sp else 48.sp,
-                                lineHeight = if (maxWidth < 400.dp) 40.sp else 53.sp, letterSpacing = (-1.8).sp)
+                            Text("Every story\nstarts elsewhere.", fontWeight = FontWeight.Bold, fontSize = if (availableWidth < 400.dp) 36.sp else 48.sp,
+                                lineHeight = if (availableWidth < 400.dp) 40.sp else 53.sp, letterSpacing = (-1.8).sp)
                             Text("Meet extraordinary characters. Enter their worlds. Discover a story that belongs to you.",color=Muted,fontSize=14.sp,lineHeight=21.sp)
                             Primary("Explore characters ↗", { scope.launch { grid.animateScrollToItem(1) } })
                         }
@@ -279,10 +280,11 @@ import kotlinx.coroutines.withContext
 @Composable fun ChatBubble(message:Message,character:Character?,name:String) {
     val user=message.role=="user"
     BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val availableWidth = maxWidth
         Row(Modifier.fillMaxWidth(),horizontalArrangement=if(user)Arrangement.End else Arrangement.Start,
             verticalAlignment=Alignment.Top) {
             if(!user) { Avatar(character,name,Modifier.size(28.dp),10.dp);Spacer(Modifier.width(8.dp)) }
-            Column(Modifier.widthIn(max=if(user)maxWidth*.84f else maxWidth-36.dp),horizontalAlignment=if(user)Alignment.End else Alignment.Start) {
+            Column(Modifier.widthIn(max=if(user)availableWidth*.84f else (availableWidth-36.dp).coerceAtLeast(0.dp)),horizontalAlignment=if(user)Alignment.End else Alignment.Start) {
                 Text(if(user)"You" else name,color=Muted,fontSize=11.sp,modifier=Modifier.padding(bottom=5.dp))
                 val shape=if(user)RoundedCornerShape(19.dp,19.dp,5.dp,19.dp) else RoundedCornerShape(5.dp,19.dp,19.dp,19.dp)
                 Box(Modifier.clip(shape).background(if(user)Color(0xFF252525) else Panel).border(1.dp,Line,shape).padding(horizontal=13.dp,vertical=11.dp)) {

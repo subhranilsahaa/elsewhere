@@ -7,7 +7,10 @@ on:
       - '.github/workflows/android.yml'
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: elsewhere-android-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -39,6 +42,22 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
           if-no-files-found: error
+      - name: Publish verified preview APK
+        if: github.ref == 'refs/heads/android-native'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/Elsewhere-Android-1.0.0-preview.apk
+          (cd dist && sha256sum Elsewhere-Android-1.0.0-preview.apk > SHA256SUMS.txt)
+          tag="v1.0.0-android-preview.${GITHUB_RUN_NUMBER}"
+          notes="Native Kotlin/Compose Android 8.0+ preview. Unit tests and lint passed and APK signature verified. Debug-signed for private sideloading; not a production signing key. Future builds may require reinstalling. Uses the existing Elsewhere server. Device smoke testing is recommended."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/Elsewhere-Android-1.0.0-preview.apk dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$tag" dist/Elsewhere-Android-1.0.0-preview.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Elsewhere Android 1.0.0 Preview (${GITHUB_RUN_NUMBER})" --notes "$notes" --prerelease
+          fi
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
