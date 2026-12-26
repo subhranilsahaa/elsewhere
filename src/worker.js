@@ -2,7 +2,7 @@ import {validateAvatar,customAvatarSource} from '../public/avatar-data.js';
 import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,createAccount,setSuspension,deleteAccount,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat} from './accounts.js';
 import {neon} from '@neondatabase/serverless';
 import {validatePersona,compilePersona,boundedHistory,compactMemory} from './persona.js';
-import {advanceSceneState,sceneContext,sceneReply,roleplayHistory,roleplayEvents} from './continuity.js';
+import {advanceSceneState,sceneContext,sceneReply,roleplayHistory,roleplayEvents,CONDITION_VERSION} from './continuity.js';
 import {readAdminHistory} from './admin-history.js';
 import {transcriptResponse} from './transcripts.js';
 import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,modelChoices,evaluationSelection,geminiQuotaPlan,GroqError} from './inference.js';
@@ -172,7 +172,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
    try{
     const [state]=await sql`SELECT memory_summary,scene_state FROM conversation_state WHERE conversation_id=${id}`;
     const previous=state?.scene_state||{};
-    const priorScenes=previous.continuity_version===1
+    const priorScenes=previous.continuity_version===1&&previous.condition_version===CONDITION_VERSION
       ?await sql`SELECT id,role,content FROM messages WHERE conversation_id=${id} AND id>${Number(previous.throughId)||0} ORDER BY id`
       :await sql`SELECT id,role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=${id} ORDER BY id DESC LIMIT 500) z ORDER BY id`;
     let scene=advanceSceneState(previous,priorScenes,row.display_name);

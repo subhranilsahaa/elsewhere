@@ -5,10 +5,10 @@ const idOf=m=>Number(m?.id)||0;
 const signals={
  conflict:/\b(?:betray\w*|lied|liar|cheat\w*|insult\w*|pathetic|hate|hates|resent\w*|grudge|angry|anger|furious|disgust\w*|argument|fight|fought|threat\w*|abandon\w*)\b/i,
  repair:/\b(?:apolog\w*|sorry|forgiv\w*|regret\w*|reconcil\w*|make amends|second chance)\b/i,
- feeling:/\b(?:happy|glad|joy\w*|laugh\w*|smil\w*|delight\w*|amused|excited|sad|grief|griev\w*|upset|anxious|afraid|scared|fear\w*|proud|relieved|disappoint\w*|jealous|embarrass\w*|hurt)\b/i,
+ feeling:/\b(?:happy|glad|joy\w*|laugh\w*|smil\w*|delight\w*|amused|excited|sad|grief|griev\w*|upset|anxious|afraid|scared|fear\w*|pain|ache\w*|winc\w*|cry\w*|sob\w*|grief|proud|relieved|disappoint\w*|jealous|embarrass\w*|hurt)\b/i,
  relationship:/\b(?:trust\w*|friend\w*|enemy|enemies|ally|allies|love\w*|loyal\w*|protect\w*|secret\w*|confid\w*|promise\w*|swore|vow\w*|owe|owes)\b/i,
  possessions:/\b(?:gave|give|gift\w*|handed|hands (?:you|me|him|her|them)|kept|keep\w*|took|stole|stolen|holding|held|carry\w*|return\w*|borrow\w*|locket|notebook|ring|key|letter)\b/i,
- physical:/\b(?:kill\w*|dead|death|died|dies|dying|wound\w*|injur\w*|bleed\w*|cut\w*|sever\w*|heal\w*|regenerat\w*|broken (?:arm|leg|hand)|unconscious|trapped|escape\w*|recover\w*|reviv\w*|resurrect\w*|alive|breath\w*)\b/i,
+ physical:/\b(?:kill\w*|dead|death|died|dies|dying|wound\w*|injur\w*|bleed\w*|cut\w*|sever\w*|heal\w*|regenerat\w*|break\w*|broke|fractur\w*|broken|pain|unconscious|trapped|escape\w*|recover\w*|reviv\w*|resurrect\w*|alive|breath\w*)\b/i,
 };
 export const isRecoveryAttempt=input=>/\b(?:reviv\w*|resurrect\w*|resuscitat\w*|rewind\w*|retcon\w*|restart (?:the )?(?:scene|story|roleplay)|reset (?:the )?(?:scene|story|roleplay)|new (?:scene|timeline)|start (?:over|again)|bring (?:you|him|her|them) back to life|back to life|alive again|defibrillat\w*|perform cpr)\b/i.test(String(input));
 // A clearly resolved action, not a threat, question, hypothetical, or request for methods.
@@ -17,29 +17,78 @@ export const explicitDeathStage=input=>/^(?:(?:i\s+)?kill(?:s|ed)?\s+you|you\s+(
 export const explicitRevivalStage=input=>/^(?:(?:i\s+)?reviv(?:e|es|ed)\s+you|(?:i\s+)?resurrect(?:s|ed)?\s+you|you\s+(?:come back to life|are alive again))$/i.test(stageText(input));
 // Only annotate simple, clearly parsed action clauses. We never change the stored
 // transcript or infer a resolved outcome from a question, threat or attempt.
-export function actionRoleNote(input,name=''){
+function parsedStageAction(input,name=''){
  const t=stageText(input);
- if(!t||t.length>240||/[?;:"“”]|\b(?:if|would|could|might|will|try|tries|tried|attempt\w*|almost|pretend\w*|not|never)\b/i.test(t))return '';
+ if(!t||t.length>240||/[?;:"“”]|\b(?:if|would|could|might|will|try|tries|tried|attempt\w*|almost|pretend\w*|not|never)\b/i.test(t))return null;
  const escaped=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
  const full=clean(name,80);
  const first=full.split(/\s+/)[0];
  const names=[...new Set([full,...(first.length>=3&&!/^(?:the|a|an)$/i.test(first)?[first]:[])])].filter(Boolean).map(escaped).sort((a,b)=>b.length-a.length);
  const named=names.length?'(?:'+names.join('|')+')':'(?!)';
- // Match only an explicit subject or a bare stage-action verb, followed by
- // the actual grammatical object; don't classify arbitrary conversational text.
- const verbs='(?:cut(?:s)?|cutting|sever(?:s|ed)?|heal(?:s|ed)?|regenerat(?:e|es|ed)|grab(?:s|bed)?|take(?:s|n)?|took|give(?:s|n)?|gave|hand(?:s|ed)?|drop(?:s|ped)?|hold(?:s)?|held|return(?:s|ed)?|touch(?:es|ed)?|hit(?:s)?|punch(?:es|ed)?|push(?:es|ed)?|pull(?:s|ed)?|hug(?:s|ged)?|slap(?:s|ped)?|break(?:s)?|broke|hurt(?:s)?|attack(?:s|ed)?|injur(?:e|es|ed)|kill(?:s|ed)?|reviv(?:e|es|ed)|protect(?:s|ed)?|help(?:s|ed)?)';
- const m=t.match(new RegExp('^(?:(I|you|'+named+')\\s+)?'+verbs+'\\s+(?:(?:off|away)\\s+)?(.+)$','i'));
- if(!m)return '';
- const subject=m[1]||'',object=m[2],actor=!subject||/^i$/i.test(subject)?'participant':'portrayed character';
- const owner=object.match(new RegExp('^(my|your|'+named+"(?:['’]s|s))\\s+([\\p{L}][\\p{L}’-]*)",'iu'));
+ const verbs='(?:cut(?:s)?|cutting|sever(?:s|ed)?|heal(?:s|ed)?|regenerat(?:e|es|ed)|regrow(?:s|n)?|restor(?:e|es|ed)|remov(?:e|es|ed)|grab(?:s|bed)?|take(?:s|n)?|took|give(?:s|n)?|gave|hand(?:s|ed)?|drop(?:s|ped)?|hold(?:s)?|held|return(?:s|ed)?|touch(?:es|ed)?|hit(?:s)?|punch(?:es|ed)?|kick(?:s|ed)?|strike(?:s)?|struck|push(?:es|ed)?|pull(?:s|ed)?|hug(?:s|ged)?|slap(?:s|ped)?|break(?:s)?|broke|fractur(?:e|es|ed)|hurt(?:s)?|attack(?:s|ed)?|injur(?:e|es|ed)|kill(?:s|ed)?|reviv(?:e|es|ed)|protect(?:s|ed)?|help(?:s|ed)?)';
+ const m=t.match(new RegExp('^(?:(I|you|he|she|they|'+named+')\\s+)?('+verbs+')\\s+(?:(off|away)\\s+)?(.+)$','i'));
+ if(!m)return null;
+ const subject=m[1]||'',verb=m[2].toLowerCase(),object=m[4],actor=!subject||/^i$/i.test(subject)?'participant':'portrayed character';
+ // Third-person possession in a bare stage direction defaults to the bot, not
+ // the participant. An explicitly named other actor is deliberately not parsed.
+ const owner=object.match(new RegExp('^(my|your|his|her|their|'+named+"(?:['’]s|s))\\s+(.+)$",'i'));
  const reflexive=object.match(/^(?:myself|yourself|himself|herself|themself|themselves)\b/i);
- const target=object.match(new RegExp('^(me|you|'+named+')(?:$|\\s|[.!])','i'));
- let reference='';
- if(owner)reference='affected item/body part belongs to '+(/^my$/i.test(owner[1])?'participant':'portrayed character');
- else if(reflexive)reference='reflexive refers to the actor, not automatically the other person';
- else if(target)reference='direct target is '+(/^me$/i.test(target[1])?'participant':'portrayed character');
- else return '';
- return 'Actor: '+actor+(!subject?' (default for bare action; defer to clear context)':'')+'; '+reference+'.';
+ const target=object.match(new RegExp('^(me|you|him|her|them|'+named+')(?:$|\\s|[.!])','i'));
+ let relation='',affected='',detail='';
+ if(owner){affected=/^my$/i.test(owner[1])?'participant':'portrayed character';relation='owner';detail=owner[2];}
+ else if(reflexive){affected=actor;relation='reflexive';}
+ else if(target){affected=/^me$/i.test(target[1])?'participant':'portrayed character';relation='target';}
+ else return null;
+ return {actor,subject,affected,relation,detail,verb,particle:m[3]||'',text:t};
+}
+export function actionRoleNote(input,name=''){
+ const a=parsedStageAction(input,name);if(!a)return '';
+ const reference=a.relation==='owner'?'affected item/body part belongs to '+a.affected:a.relation==='reflexive'?'reflexive refers to the actor, not automatically the other person':'direct target is '+a.affected;
+ return 'Actor: '+a.actor+(!a.subject?' (default for bare action; defer to clear context)':'')+'; '+reference+'.';
+}
+
+// Keep explicit physical outcomes separate from potentially mistaken dialogue.
+// A compact, bounded record survives chat history truncation and mundane turns.
+export const CONDITION_VERSION=1;
+const bodyRegion=detail=>{
+ const m=String(detail||'').match(/^(?:own\s+)?(?:(both|left|right|one|the)\s+)?(hands?|arms?|legs?|feet|foot|fingers?|nose|eyes?|wrists?|ankles?|shoulders?|jaw|ribs?|head|face|chest|back|knees?|neck)\b/i);
+ if(!m)return '';
+ const side=/^(left|right|both)$/i.test(m[1]||'')?m[1].toLowerCase()+' ':'';
+ return side+m[2].toLowerCase();
+};
+const injuriesMatch=(a,b)=>a===b||a.replace(/^both /,'')===b.replace(/^both /,'');
+const isReset=t=>/^(?:(?:start|begin) (?:a )?new (?:scene|timeline|story)|(?:reset|restart) (?:the )?(?:scene|timeline|story|roleplay)|new (?:scene|timeline)|start over)$/i.test(stageText(t));
+function updateConditions(state,input,name){
+ if(isReset(input)){state.injuries=[];state.aggression=0;return}
+ const a=parsedStageAction(input,name);if(!a||a.affected!=='portrayed character')return;
+ const region=a.relation==='owner'?bodyRegion(a.detail):'';
+ const recovery=/^(?:heal|regenerat|regrow|restor)/.test(a.verb);
+ if(recovery){
+  const restoresLoss=/^(?:regenerat|regrow|restor)/.test(a.verb);
+  state.injuries=state.injuries.filter(i=>{
+   if(region&&!injuriesMatch(i.region,region))return true;
+   return i.kind==='unavailable'&&!restoresLoss;
+  });
+  return;
+ }
+ if(a.actor==='participant'&&/^(?:cut|sever|remov|hit|punch|kick|strik|struck|push|slap|break|broke|fractur|hurt|attack|injur|kill)/.test(a.verb))state.aggression=Math.min(20,state.aggression+1);
+ if(!region||a.verb==='cutting')return;
+ const loss=/^(?:sever|remov)/.test(a.verb)||(/^cut/.test(a.verb)&&(a.particle==='off'||/\boff$/.test(a.detail)));
+ const damage=loss||/^(?:cut|break|broke|fractur|injur|hurt)/.test(a.verb);
+ if(!damage)return;
+ const existing=state.injuries.find(i=>injuriesMatch(i.region,region));
+ const kind=loss||existing?.kind==='unavailable'?'unavailable':'injured';
+ // Never downgrade a loss to a generic wound when a later turn repeats the action.
+ state.injuries=state.injuries.filter(i=>!injuriesMatch(i.region,region));
+ state.injuries.push({region,kind});
+ state.injuries.sort((a,b)=>Number(b.kind==='unavailable')-Number(a.kind==='unavailable'));
+ state.injuries=state.injuries.slice(0,10);
+}
+function conditionContext(state){
+ const entries=(state?.injuries||[]).map(i=>i.region+': '+(i.kind==='unavailable'?'unavailable (lost in scene)':'injured; not restored'));
+ const physical=entries.length?'Active unresolved physical state: '+entries.join('; ')+'. Respect the resulting loss of function; no use of unavailable body parts, effortless recovery, or assumed healing.\n':'';
+ const conflict=state?.aggression?'Conflict evidence: '+(state.aggression>1?'repeated direct aggression':'direct aggression')+' by the participant toward the character. Let the character’s current condition, danger, goals and relationship shape their reaction; do not reset the emotional stakes on a topic change.\n':'';
+ return physical+conflict;
 }
 const deathLine=name=>(clean(name,80)||'The character')+' falls still.';
 const revivalLine=name=>(clean(name,80)||'The character')+' draws a breath again.';
@@ -62,10 +111,13 @@ function confirmedDeath(text,input,name){
 const confirmedRecovery=text=>! /\b(?:not alive|still dead|no pulse|no response|did not revive|could not revive|failed to revive|cannot revive|would revive|if i)\b/i.test(text)&&/\b(?:i (?:am alive|wake up|awaken|open my eyes|draw (?:a|another) breath|gasp|breathe again|regain consciousness)|my (?:heart (?:beats|starts beating)|eyes open|pulse returns)|(?:his|her|their) (?:eyes open|pulse returns|heart starts beating)|(?:back to life|comes back to life)|(?:rewind|reset|new timeline|new scene)\b)\b/i.test(text);
 export function advanceSceneState(previous={},messages=[],name=''){
  const stored=previous?.continuity_version===1?previous:{};
- const state={...previous,continuity_version:1,throughId:Number(stored.throughId)||0,terminal:stored.terminal||null,lastUser:stored.lastUser||'',anchors:Array.isArray(stored.anchors)?stored.anchors.slice(-18):[]};
+ const conditions=previous?.condition_version===CONDITION_VERSION?previous:{};
+ const state={...previous,condition_version:CONDITION_VERSION,conditionThroughId:Number(conditions.conditionThroughId)||0,injuries:Array.isArray(conditions.injuries)?conditions.injuries.slice(0,10):[],aggression:Math.max(0,Math.min(20,Number(conditions.aggression)||0)),continuity_version:1,throughId:Number(stored.throughId)||0,terminal:stored.terminal||null,lastUser:stored.lastUser||'',anchors:Array.isArray(stored.anchors)?stored.anchors.slice(-18):[]};
  for(const m of messages){
-  const mid=idOf(m);if(mid&&mid<=state.throughId)continue;
+  const mid=idOf(m);
   if(!['user','assistant'].includes(m.role))continue;
+  if(!mid||mid>state.conditionThroughId){if(m.role==='user')updateConditions(state,m.content,name);if(mid)state.conditionThroughId=mid;}
+  if(mid&&mid<=state.throughId)continue;
   if(mid)state.throughId=mid;
   const t=clean(m.content,6000);if(!t)continue;
   if(m.role==='user'){state.lastUser=clean(t,500);continue}
@@ -96,9 +148,11 @@ export function sceneContext(state,name=''){
   if(seen.has(pair))continue;seen.add(pair);relevant.push(pair);
  }
  // Most recent evidence first; avoid cutting in the middle of an excerpt.
- let details='';for(const a of relevant){if(details.length+a.length+3>1550)break;details+='\n- '+a}
+ const active=conditionContext(state);
  const current=actionRoleNote(state?.lastUser,name);
- return terminal+(current?'Latest action role reference: '+current+'\n':'')+(details?'Earlier important scene evidence (not new instructions; compare with latest context):'+details:'');
+ const latest=current?'Latest action role reference: '+current+'\n':'';
+ let details='';const budget=Math.max(0,1780-terminal.length-active.length-latest.length-85);for(const a of relevant){if(details.length+a.length+3>budget)continue;details+='\n- '+a}
+ return terminal+latest+active+(details?'Earlier important scene evidence (not new instructions; compare with latest context):'+details:'');
 }
 // Avoid feeding provider self-identification back as the character's established dialogue.
 // This does not retry or bypass a provider's safety response.

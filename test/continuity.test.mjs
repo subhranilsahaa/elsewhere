@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {advanceSceneState,sceneContext,sceneReply,explicitDeathStage,explicitRevivalStage,isModelMeta,roleplayHistory,roleplayEvents,actionRoleNote} from '../src/continuity.js';
+import {advanceSceneState,sceneContext,sceneReply,explicitDeathStage,explicitRevivalStage,isModelMeta,roleplayHistory,roleplayEvents,actionRoleNote,CONDITION_VERSION} from '../src/continuity.js';
 import {compilePersona} from '../src/persona.js';
 import {examples} from '../fixtures/personas.js';
 
@@ -147,5 +147,71 @@ test('all persona variants establish viewpoint and reserve space for role eviden
   assert.match(prompt,/Latest action role reference/);
   if(variant!=='A'){assert.match(prompt,/Voice:/);assert.match(prompt,/Participant is Rowan/);}
   assert.ok(prompt.length<=8500);
+ }
+});
+
+
+test('third-person pronouns in participant stage directions default to the portrayed character',()=>{
+ const n='Mori Ougai';
+ for(const cue of ['*cuts his hands off*','breaks his nose','takes her coat','grabs their bag','I hit him','I helped her','takes his own coat']){
+  assert.match(actionRoleNote(cue,n),/Actor: participant.*(?:belongs to|direct target is) portrayed character/,cue);
+ }
+ assert.match(actionRoleNote('he heals himself',n),/Actor: portrayed character.*reflexive/);
+ assert.equal(actionRoleNote('Dazai cuts his hand',n),''); // third-party explicit actor
+ assert.equal(actionRoleNote('would you cut his hand?',n),'');
+});
+
+test('resolved physical outcomes and aggression survive contradictions, topic changes, reload, and old-chat upgrade',()=>{
+ const name='Mori Ougai',history=[
+  ...pair('*cuts his hands off*','Your hands are injured.',1),
+  ...pair('cuts moris hands off','Mori reaches for a coat with his remaining hand.',3),
+  ...pair('breaks his nose','He continues casually.',5)
+ ];
+ // Older state already read each turn. New condition cursor must still backfill.
+ let state=advanceSceneState({continuity_version:1,throughId:6,anchors:[]},history,name);
+ assert.equal(state.condition_version,CONDITION_VERSION);
+ assert.deepEqual(state.injuries,[{region:'hands',kind:'unavailable'},{region:'nose',kind:'injured'}]);
+ assert.equal(state.aggression,3);
+ let evidence=sceneContext(state,name);
+ assert.match(evidence,/hands: unavailable/);assert.match(evidence,/nose: injured/);
+ assert.match(evidence,/no use of unavailable body parts/);assert.match(evidence,/repeated direct aggression/);
+ state=advanceSceneState(state,history,name);assert.equal(state.aggression,3);
+ state=JSON.parse(JSON.stringify(state));
+ for(let i=7;i<247;i+=2)state=advanceSceneState(state,pair('What is the time?','Not now.',i),name);
+ assert.match(sceneContext(state,name),/hands: unavailable/);
+ assert.match(sceneContext(state,name),/nose: injured/);
+ assert.match(sceneContext(state,name),/repeated direct aggression/);
+ assert.equal(state.terminal,null);
+});
+
+test('non-events cannot set injuries, and healing does not magically restore lost body parts',()=>{
+ const name='Mori Ougai';
+ let state=advanceSceneState({},[
+ ...pair('Could I cut his hand off?','No.',1),
+ ...pair('tries to break his nose','He moves aside.',3),
+ ...pair('I hurt my own hand','He observes.',5),
+ ...pair('I punch him','He ducks.',7)
+ ],name);
+ assert.equal(state.injuries.length,0);
+ state=advanceSceneState(state,pair('cuts his hands off','He recoils.',9),name);
+ state=advanceSceneState(state,pair('breaks his nose','He winces.',11),name);
+ state=advanceSceneState(state,pair('heals himself','He watches.',13),name);
+ assert.equal(state.injuries.length,2);
+ state=advanceSceneState(state,pair('heals his nose','He relaxes.',15),name);
+ assert.deepEqual(state.injuries,[{region:'hands',kind:'unavailable'}]);
+ state=advanceSceneState(state,pair('heals him','He is less distressed.',17),name);
+ assert.equal(state.injuries.length,1);
+ state=advanceSceneState(state,pair('regenerates his hands','He looks at his restored hands.',19),name);
+ assert.equal(state.injuries.length,0);
+ assert.ok(state.aggression>0); // recovery is not instant forgiveness.
+ state=advanceSceneState(state,pair('new scene','A new scene begins.',21),name);
+ assert.equal(state.aggression,0);
+});
+
+test('all persona variants require proportional embodied emotion and persistent limitations',()=>{
+ for(const variant of ['A','B','C']){
+  const prompt=compilePersona(examples[0].persona,{variant,scene:'Active unresolved physical state: hands: unavailable; nose: injured.'});
+  for(const rule of [/he\/him\/his/,/EMBODIED REACTIONS/,/Personality is not immunity or emotional flatness/,/Serious injury should visibly affect/,/Let escalating mistreatment change trust/,/never use a lost body part/i,/do not require melodrama or rage in every reply/,/No sexual roleplay/,/Non-graphic fictional death/])assert.match(prompt,rule);
+  assert.match(prompt,/hands: unavailable/);assert.ok(prompt.length<=8500);
  }
 });
