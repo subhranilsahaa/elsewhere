@@ -26,10 +26,10 @@ export function providerModel(env,provider,local={}){
  return provider==='groq'?env.GROQ_MODEL||GROQ_MODEL:provider==='local'?local.model||'':provider==='cloud'?env.QWEN_MODEL||MODEL:'';
 }
 export function cloudSettings(env){return {groqConfigured:!!env.GROQ_API_KEY,groqModel:env.GROQ_MODEL||GROQ_MODEL,cloudModel:env.QWEN_MODEL||MODEL,cloudConfigured:!!env.AI};}
-export function groqTransport(env){
+export function groqTransport(env,useGateway=true){
  const base='https://api.groq.com/openai/v1/chat/completions';
  const headers={Authorization:'Bearer '+env.GROQ_API_KEY,'Content-Type':'application/json'};
- if(!env.GROQ_GATEWAY_URL&&!env.GROQ_GATEWAY_TOKEN)return {url:base,headers};
+ if(!useGateway||!env.GROQ_GATEWAY_URL&&!env.GROQ_GATEWAY_TOKEN)return {url:base,headers};
  const url=String(env.GROQ_GATEWAY_URL||'');
  if(!env.GROQ_GATEWAY_TOKEN||!/^https:\/\/gateway\.ai\.cloudflare\.com\/v1\/[a-f0-9]{32}\/[a-z0-9-]{1,64}\/groq\/chat\/completions$/.test(url))throw new GroqError(0,'gateway configuration is incomplete or invalid.');
  headers['cf-aig-authorization']='Bearer '+env.GROQ_GATEWAY_TOKEN;
@@ -79,8 +79,21 @@ export async function* infer(env,messages,signal,options={}){
   const payload={model,messages,stream:true,max_completion_tokens:options.maxTokens||700,temperature:0.75,top_p:0.9};
   // Roleplay needs fast dialogue rather than hidden reasoning tokens. Other models may not support this option.
   if(model===GROQ_MODEL)payload.reasoning_effort='none';
-  const transport=groqTransport(env);let response;try{response=await (options.fetch||fetch)(transport.url,{method:'POST',redirect:'error',headers:transport.headers,body:JSON.stringify(payload),signal})}catch{throw new GroqError(0,signal?.aborted?'timed out.':'network request failed.')}
-  if(!response.ok||!response.body){const detail=await response.json().catch(()=>({}));throw new GroqError(response.status,groqFailure(response.status,detail))}
+  async function request(useGateway){
+   const transport=groqTransport(env,useGateway);
+   const init={method:'POST',redirect:'manual',headers:transport.headers,body:JSON.stringify(payload),signal};
+   // Older Workers compatibility dates do not support redirect:error. Never follow redirects.
+   let response;
+   try{response=options.fetch?await options.fetch(transport.url,init):await fetch(transport.url,init)}
+   catch{throw new GroqError(0,signal?.aborted?'timed out.':'network request failed.')}
+   if(response.status>=300&&response.status<400){try{await response.body?.cancel()}catch{}throw new GroqError(response.status,'returned an unexpected redirect; credentials were not forwarded.')}
+   if(!response.ok||!response.body){const detail=await response.json().catch(()=>({}));throw new GroqError(response.status,groqFailure(response.status,detail))}
+   options.onTransport?.(useGateway?'gateway':'direct');
+   return response;
+  }
+  let response;
+  try{response=await request(false)}
+  catch(e){if(!signal?.aborted&&env.GROQ_GATEWAY_URL&&env.GROQ_GATEWAY_TOKEN&&e instanceof GroqError&&(e.status===0||(e.status>=300&&e.status<400)))response=await request(true);else throw e}
   for await(const delta of parseSSE(response.body)){if(signal?.aborted)break;yield delta}
   return;
  }

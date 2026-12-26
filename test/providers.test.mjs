@@ -20,7 +20,7 @@ test('Groq uses server-side authorization, chat stream and dialogue-efficient se
  const mock=async(url,init)=>{
   assert.equal(url,'https://api.groq.com/openai/v1/chat/completions');
   assert.equal(init.headers.Authorization,'Bearer mock-test-key');
-  assert.equal(init.redirect,'error');
+  assert.equal(init.redirect,'manual');
   const b=JSON.parse(init.body);
   assert.equal(b.model,GROQ_MODEL);assert.equal(b.reasoning_effort,'none');assert.equal(b.stream,true);assert.equal(b.max_completion_tokens,700);
   return sse('data: {"choices":[{"delta":{"reasoning":"hidden"}}]}\n\ndata: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: [DONE]\n\n');
@@ -67,4 +67,17 @@ test('optional gateway uses both credentials only on the validated Cloudflare pr
  assert.equal(r.headers['cf-aig-skip-cache'],'true');
  assert.throws(()=>groqTransport({...env,GROQ_GATEWAY_URL:'https://evil.invalid/',GROQ_GATEWAY_TOKEN:'mock-gateway-token'}));
  assert.throws(()=>groqTransport({...env,GROQ_GATEWAY_URL:url}));
+});
+
+test('direct transport wins; gateway only retries on pre-response network error, not a Groq rate limit',async()=>{
+ const url='https://gateway.ai.cloudflare.com/v1/'+'a'.repeat(32)+'/elsewhere-groq/groq/chat/completions';
+ const config={...env,GROQ_GATEWAY_URL:url,GROQ_GATEWAY_TOKEN:'mock-gateway-token'};
+ const calls=[],routes=[];
+ const mock=async(u,init)=>{calls.push(u);assert.equal(init.redirect,'manual');if(u.includes('api.groq.com'))throw new TypeError('network');return sse('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')};
+ assert.deepEqual(await collect(infer(config,msg,undefined,{provider:'groq',fetch:mock,onTransport:t=>routes.push(t)})),['OK']);
+ assert.equal(calls.length,2);assert.deepEqual(routes,['gateway']);
+ let count=0;await assert.rejects(()=>collect(infer(config,msg,undefined,{provider:'groq',fetch:async()=>{count++;return new Response('limited',{status:429})}})),/rate limit/);assert.equal(count,1);
+});
+test('redirect responses fail closed without forwarding credentials',async()=>{
+ let n=0;await assert.rejects(()=>collect(infer(env,msg,undefined,{provider:'groq',fetch:async()=>{n++;return new Response(null,{status:302,headers:{Location:'https://other.invalid'}})}})),/unexpected redirect/);assert.equal(n,1);
 });
