@@ -19,7 +19,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlin { jvmToolchain(17) }
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -27,6 +26,7 @@ android {
         }
     }
 }
+kotlin { jvmToolchain(17) }
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2025.04.01")
     implementation(composeBom)
