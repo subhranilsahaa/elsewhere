@@ -41,7 +41,7 @@ import org.json.JSONObject
                     Text("Manage characters, providers and account access.",color=Muted,fontSize=13.sp)
                     PanelCard(Modifier.fillMaxWidth()){
                         Text("Inference providers",fontSize=16.sp,fontWeight=FontWeight.SemiBold)
-                        Text("GPT → ${state.status?.gemini.orEmpty()} → Flash-Lite → Qwen → Cloudflare",color=Muted,fontSize=12.sp)
+                        Text("Set model priority, enable fallback models and manage local pairing.",color=Muted,fontSize=12.sp)
                         Ghost("Manage providers & laptop",{vm.navigate(Page.PROVIDERS)})
                     }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
@@ -346,24 +346,110 @@ private data class HistoryNode(val path:String,val title:String,val level:Int)
     var notice by remember{mutableStateOf("")}
     var revoke by remember{mutableStateOf(false)}
     var refreshing by remember{mutableStateOf(false)}
+    var routing by remember{mutableStateOf<JSONObject?>(null)}
+    var draft by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+    var saving by remember{mutableStateOf(false)}
+    var dirty by remember{mutableStateOf(false)}
     val clip=LocalClipboardManager.current
     val scope=rememberCoroutineScope()
+    fun applyRouting(value:JSONObject){routing=value;draft=value.objects("entries");dirty=false}
     suspend fun refresh(){
+        if(saving)return
         refreshing=true
-        try{local=vm.api.json("/admin/local/status")}catch(e:Exception){notice=e.message?:"Unavailable."}finally{refreshing=false}
+        try{local=vm.api.json("/admin/local/status");applyRouting(vm.api.json("/admin/model-routing"));notice=""}
+        catch(e:Exception){notice=e.message?:"Unavailable."}finally{refreshing=false}
+    }
+    fun moveModel(id:String,offset:Int){
+        val enabled=draft.indices.filter{draft[it].optBoolean("enabled")}
+        val from=enabled.indexOfFirst{draft[it].optString("id")==id}
+        val to=from+offset
+        if(from<0||to !in enabled.indices)return
+        val copy=draft.toMutableList()
+        val a=enabled[from];val b=enabled[to];val x=copy[a];copy[a]=copy[b];copy[b]=x
+        draft=copy;dirty=true
+    }
+    fun toggleModel(id:String,enabled:Boolean){
+        val found=draft.find{it.optString("id")==id}?:return
+        val entry=JSONObject(found.toString()).put("enabled",enabled)
+        draft=draft.filter{it.optString("id")!=id}+entry
+        dirty=true
+    }
+    fun resetPriority(){
+        val value=routing?:return
+        draft=value.objects("defaults").mapNotNull{d->
+            draft.find{it.optString("id")==d.optString("id")}?.let{JSONObject(it.toString()).put("enabled",d.optBoolean("enabled"))}
+        }
+        dirty=true
+    }
+    suspend fun savePriority(){
+        if(saving||!dirty)return
+        val value=routing?:return
+        saving=true
+        try{
+            val entries=JSONArray()
+            draft.forEach{entries.put(payload("id" to it.optString("id"),"enabled" to it.optBoolean("enabled")))}
+            applyRouting(vm.api.json("/admin/model-routing","PUT",payload("revision" to value.optInt("revision"),"entries" to entries)))
+            notice="Model priority saved for all chats."
+        }catch(e:Exception){notice=e.message?:"Could not save priority."}finally{saving=false}
     }
     LaunchedEffect(Unit){refresh()}
     val mode=local?.optString("mode")?:state.status?.providerMode?:"auto"
-    val labels=linkedMapOf("cloud" to "Cloud only","auto" to "Auto — cloud chain, then laptop","local" to "Local only")
+    val labels=linkedMapOf("cloud" to "Cloud only — model priority","auto" to "Auto — include laptop in priority","local" to "Local only")
     Column(Modifier.fillMaxSize()){
-        PageHeader("Inference providers",menu,wide){IconControl(Icons.Default.Refresh,"Refresh providers",{scope.launch{refresh()}},enabled=!refreshing)}
+        PageHeader("Inference providers",menu,wide){IconControl(Icons.Default.Refresh,"Refresh providers",{scope.launch{refresh()}},enabled=!refreshing&&!saving&&!dirty)}
         LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
             item{PanelCard(Modifier.fillMaxWidth()){
+                Text("Model priority",fontSize=20.sp,fontWeight=FontWeight.Bold)
+                Text("Enabled models are tried in order for every user's chat. Offline or rate-limited models are skipped.",fontSize=13.sp,color=Muted)
+                if(mode=="local")Text("Local only mode overrides the cloud order.",color=Muted,fontSize=12.sp)
+                if(routing==null){
+                    Text(if(refreshing)"Loading priority…" else "Priority unavailable. Refresh to retry.",color=Muted,fontSize=13.sp)
+                }else{
+                    val enabled=draft.filter{it.optBoolean("enabled")}
+                    enabled.forEachIndexed{index,entry->
+                        val id=entry.optString("id")
+                        Column(Modifier.fillMaxWidth().padding(vertical=5.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                                Text((index+1).toString(),fontSize=18.sp,fontWeight=FontWeight.Bold,color=Muted)
+                                Column(Modifier.weight(1f)){
+                                    Text(entry.optString("label"),fontWeight=FontWeight.SemiBold)
+                                    Text(entry.optString("model").ifBlank{"Paired laptop"},fontSize=11.sp,color=Muted)
+                                    if(!entry.optBoolean("configured"))Text("Offline or not configured",fontSize=11.sp,color=Muted)
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                                Ghost("↑ Up",{moveModel(id,-1)},Modifier.weight(1f),!saving&&index>0)
+                                Ghost("↓ Down",{moveModel(id,1)},Modifier.weight(1f),!saving&&index<enabled.lastIndex)
+                                Ghost("Disable",{toggleModel(id,false)},Modifier.weight(1f),!saving)
+                            }
+                            HorizontalDivider(color=Line)
+                        }
+                    }
+                    Text("Available models",fontWeight=FontWeight.SemiBold)
+                    draft.filter{!it.optBoolean("enabled")}.forEach{entry->
+                        Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            Column(Modifier.weight(1f)){
+                                Text(entry.optString("label"),fontSize=13.sp)
+                                Text(entry.optString("model"),fontSize=11.sp,color=Muted)
+                                if(!entry.optBoolean("configured"))Text("Not configured",fontSize=11.sp,color=Muted)
+                            }
+                            Ghost("+ Enable",{toggleModel(entry.optString("id"),true)},enabled=!saving)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        Ghost("Restore defaults",{resetPriority()},Modifier.weight(1f),!saving)
+                        Primary(if(saving)"Saving…" else "Save priority",{scope.launch{savePriority()}},Modifier.weight(1f),dirty&&!saving&&draft.any{it.optBoolean("enabled")&&it.optBoolean("configured")&&it.optString("provider")!="local"})
+                    }
+                    if(dirty){
+                        Text("Save to apply to all chats, or discard your changes.",color=Muted,fontSize=12.sp)
+                        Ghost("Discard changes",{routing?.let{applyRouting(it)};scope.launch{refresh()}},Modifier.fillMaxWidth(),!saving)
+                    }
+                }
+                HorizontalDivider(color=Line)
                 Text("Inference mode",fontSize=20.sp,fontWeight=FontWeight.Bold)
                 Selector("",labels[mode]?:mode,labels.values.toList()){choice->vm.runAction{
                     local=vm.api.json("/admin/local/mode","POST",payload("mode" to labels.entries.first{it.value==choice}.key))
                 }}
-                Text("GPT-OSS → Gemini Helium → Gemini Flash-Lite → Qwen → Cloudflare",color=Muted)
                 Text("Gemini: ${state.status?.gemini} → ${state.status?.geminiLite}",fontSize=13.sp,color=Muted)
                 Text("Groq: ${state.status?.groq} → ${state.status?.qwen}",fontSize=13.sp,color=Muted)
                 Text("Cloudflare: ${state.status?.cloud}",fontSize=13.sp,color=Muted)
@@ -390,3 +476,4 @@ private data class HistoryNode(val path:String,val title:String,val level:Int)
         Primary("Disconnect",{revoke=false;vm.runAction{local=vm.api.json("/admin/local/revoke","POST",JSONObject())}})
     },dismissButton={Ghost("Cancel",{revoke=false})})
 }
+
