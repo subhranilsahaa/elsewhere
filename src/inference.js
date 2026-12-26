@@ -38,7 +38,7 @@ export function groqFailure(status,payload){
 
 export function providerPlan(env,mode,local={}){
  const providers=[];
- if(mode!=='local'){if(env.GEMINI_API_KEY){providers.push('gemini');if(providerModel(env,'gemini')!==GEMINI_FLASH_LITE_MODEL)providers.push('gemini-lite')}if(env.GROQ_API_KEY){providers.push('groq');if(providerModel(env,'groq')!==GROQ_QWEN_MODEL)providers.push('groq-qwen')}if(env.AI)providers.push('cloud')}
+ if(mode!=='local'){if(env.GROQ_API_KEY)providers.push('groq');if(env.GEMINI_API_KEY){providers.push('gemini');if(providerModel(env,'gemini')!==GEMINI_FLASH_LITE_MODEL)providers.push('gemini-lite')}if(env.GROQ_API_KEY&&providerModel(env,'groq')!==GROQ_QWEN_MODEL)providers.push('groq-qwen');if(env.AI)providers.push('cloud')}
  if((mode==='local'||mode==='auto')&&local.online&&!local.busy)providers.push('local');
  return providers;
 }
