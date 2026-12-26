@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GROQ_MODEL,MODEL} from '../src/inference.js';
+import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GROQ_MODEL,MODEL,groqFailure} from '../src/inference.js';
 const env={GROQ_API_KEY:'mock-test-key',AI:{run:async()=>({response:'CF fallback'})}};
 const msg=[{role:'user',content:'Hello'}];
 const collect=async(iter)=>{const out=[];for await(const event of iter)out.push(event);return out};
@@ -46,4 +46,12 @@ test('an empty provider retries, and custom models omit model-specific settings'
  const choice={provider:'groq',local:{},nextProvider:async()=>{count++;return 'cloud'}};
  const events=await collect(inferWithFallback({...env,GROQ_MODEL:'custom'},msg,undefined,choice,{fetch:async(url,init)=>{const b=JSON.parse(init.body);assert.equal(b.model,'custom');assert.equal(b.reasoning_effort,undefined);return sse('data: [DONE]\n\n')}}));
  assert.equal(count,1);assert.equal(events[0].provider,'cloud');
+});
+
+test('diagnostics classify provider errors without revealing upstream message or credentials',()=>{
+ assert.match(groqFailure(401,{error:{message:'private token secret'}}),/API key/);
+ assert.match(groqFailure(404,{}),/model is unavailable/);
+ assert.match(groqFailure(400,{error:{message:'invalid reasoning_effort'}}),/reasoning setting/);
+ assert.match(groqFailure(429,{}),/quota/);
+ assert.ok(!groqFailure(400,{error:{message:'private token secret'}}).includes('secret'));
 });

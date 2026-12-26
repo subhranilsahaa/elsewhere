@@ -1,6 +1,21 @@
 import {bridgeStub} from './local-bridge.js';
 export const MODEL='@cf/qwen/qwen3.8-27b';
 export const GROQ_MODEL='qwen/qwen3.8-27b';
+export class GroqError extends Error {
+ constructor(status,reason){super('Groq '+reason);this.status=status;this.reason=reason;}
+}
+export function groqFailure(status,payload){
+ const code=String(payload?.error?.code||'').toLowerCase(),msg=String(payload?.error?.message||'').toLowerCase();
+ if(status===401)return 'rejected the API key (HTTP 401).';
+ if(status===403)return 'denied access to this model or project (HTTP 403).';
+ if(status===429)return 'rate limit or token quota reached (HTTP 429).';
+ if(status===404||['model_not_found','model_decommissioned','model_not_available'].includes(code))return 'model is unavailable (HTTP '+status+').';
+ if(status===400&&/reasoning[_ ]effort/.test(msg))return 'rejected the reasoning setting (HTTP 400).';
+ if(status===400&&/max[_ ](completion[_ ])?tokens/.test(msg))return 'rejected the completion token limit (HTTP 400).';
+ if(status===400||status===422)return 'rejected the request parameters (HTTP '+status+').';
+ return 'request failed (HTTP '+status+').';
+}
+
 export function providerPlan(env,mode,local={}){
  const providers=[];
  if(mode!=='local'){if(env.GROQ_API_KEY)providers.push('groq');if(env.AI)providers.push('cloud')}
@@ -52,8 +67,8 @@ export async function* infer(env,messages,signal,options={}){
   const payload={model,messages,stream:true,max_completion_tokens:options.maxTokens||700,temperature:0.75,top_p:0.9};
   // Roleplay needs fast dialogue rather than hidden reasoning tokens. Other models may not support this option.
   if(model===GROQ_MODEL)payload.reasoning_effort='none';
-  const response=await (options.fetch||fetch)('https://api.groq.com/openai/v1/chat/completions',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+env.GROQ_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(payload),signal});
-  if(!response.ok||!response.body){try{await response.body?.cancel()}catch{}throw Error('Groq inference unavailable (HTTP '+response.status+').')}
+  let response;try{response=await (options.fetch||fetch)('https://api.groq.com/openai/v1/chat/completions',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+env.GROQ_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(payload),signal})}catch{throw new GroqError(0,signal?.aborted?'timed out.':'network request failed.')}
+  if(!response.ok||!response.body){const detail=await response.json().catch(()=>({}));throw new GroqError(response.status,groqFailure(response.status,detail))}
   for await(const delta of parseSSE(response.body)){if(signal?.aborted)break;yield delta}
   return;
  }
