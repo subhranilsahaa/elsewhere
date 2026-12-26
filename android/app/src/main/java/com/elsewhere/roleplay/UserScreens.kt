@@ -414,11 +414,9 @@ import kotlinx.coroutines.withContext
                         }
                     }
                 }
-                AnimatedVisibility(visible = !atLatest && chat.messages.isNotEmpty(),
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp),
-                    enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
-                    exit = fadeOut(tween(120))) {
-                    Primary("Latest messages ↓", { scope.launch { list.animateScrollToItem(0) } })
+                LatestMessagesButton(!atLatest && chat.messages.isNotEmpty(),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)) {
+                    scope.launch { list.animateScrollToItem(0) }
                 }
                 if (state.busy) LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp))
             }
@@ -458,6 +456,13 @@ import kotlinx.coroutines.withContext
         confirmButton = { Primary("New chat",{newConfirm=false;vm.newChat()}) }, dismissButton = { Ghost("Cancel",{newConfirm=false}) })
     if (details && character != null) CharacterDetails(character,{details=false})
     if (passwordDialog) PasswordChangeDialog(vm,{passwordDialog=false})
+}
+@Composable private fun LatestMessagesButton(visible: Boolean, modifier: Modifier, action: ()->Unit) {
+    AnimatedVisibility(visible = visible, modifier = modifier,
+        enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
+        exit = fadeOut(tween(120))) {
+        Primary("Latest messages ↓", action)
+    }
 }
 @Composable fun StreamingBubble(vm: ElsewhereViewModel, character: Character?,name: String,maxBubbleWidth: Dp) {
     val generation by vm.generation.collectAsStateWithLifecycle()

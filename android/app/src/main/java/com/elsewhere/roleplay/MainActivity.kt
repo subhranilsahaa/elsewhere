@@ -203,7 +203,7 @@ private fun selectedTarget(page: Page): Page = when (page) {
                                                 Box(Modifier.widthIn(max = 1000.dp).fillMaxSize()) {
                                                     when (page) {
                                                         Page.STUDIO -> StudioScreen(state, vm, openMenu, expanded || medium)
-                                                        Page.CHARACTER -> CharacterEditorScreen(state, vm, openMenu, expanded || medium)
+                                                        Page.CHARACTER -> key(state.edit?.id, state.edit?.version) { CharacterEditorScreen(state, vm, openMenu, expanded || medium) }
                                                         Page.ACCOUNTS -> AccountsScreen(vm, openMenu, expanded || medium)
                                                         Page.ADMIN_HISTORY -> AdminHistoryScreen(vm, openMenu, expanded || medium)
                                                         Page.PROVIDERS -> ProvidersScreen(state, vm, openMenu, expanded || medium)
@@ -244,7 +244,8 @@ private fun selectedTarget(page: Page): Page = when (page) {
     val admin = state.status?.admin == true
     val navSelected = selectedTarget(state.page)
     val lookup = remember(state.characters) { state.characters.associateBy { it.id } }
-    LazyColumn(modifier.fillMaxHeight().background(Panel),contentPadding = PaddingValues(10.dp),
+    Column(modifier.fillMaxHeight().background(Panel)) {
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding = PaddingValues(10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         item { Brand(Modifier.padding(horizontal = 8.dp, vertical = 12.dp)) }
         item { Text("EXPLORE", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp, modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 4.dp)) }
@@ -267,8 +268,9 @@ private fun selectedTarget(page: Page): Page = when (page) {
                 Text(chat.name, color = if (selected) TextMain else Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        item {
-            HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 10.dp))
+    }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
+            HorizontalDivider(color = Line, modifier = Modifier.padding(bottom = 5.dp))
             state.status?.account?.let { Text(it.username, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = TextMain, fontWeight = FontWeight.Medium, fontSize = 13.sp) }
             NavButton("Sign out", false, allowed, action = logout)
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
