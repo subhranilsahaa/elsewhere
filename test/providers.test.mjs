@@ -4,14 +4,15 @@ import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GROQ_MO
 const env={GROQ_API_KEY:'mock-test-key',AI:{run:async()=>({response:'CF fallback'})}};
 const msg=[{role:'user',content:'Hello'}];
 const collect=async(iter)=>{const out=[];for await(const event of iter)out.push(event);return out};
+const models=routes=>routes.map(x=>x.model||x.provider);
 const sse=(payload)=>new Response(payload,{headers:{'Content-Type':'text/event-stream'}});
 test('provider selection respects modes and configuration',()=>{
- assert.deepEqual(providerPlan(env,'cloud',{online:true}),['groq','groq-qwen','cloud']);
- assert.deepEqual(providerPlan(env,'auto',{online:true}),['groq','groq-qwen','cloud','local']);
- assert.deepEqual(providerPlan(env,'local',{online:true}),['local']);
+ assert.deepEqual(models(providerPlan(env,'cloud',{online:true})),[MODEL,GROQ_QWEN_MODEL]);
+ assert.deepEqual(models(providerPlan(env,'auto',{online:true})),[MODEL,GROQ_QWEN_MODEL,'local']);
+ assert.deepEqual(models(providerPlan(env,'local',{online:true})),['local']);
  assert.deepEqual(providerPlan(env,'local',{online:false}),[]);
- assert.deepEqual(providerPlan({AI:env.AI},'cloud'),['cloud']);
- assert.deepEqual(providerPlan(env,'auto',{online:true,busy:true}),['groq','groq-qwen','cloud']);
+ assert.deepEqual(models(providerPlan({AI:env.AI},'cloud')),[MODEL]);
+ assert.deepEqual(models(providerPlan(env,'auto',{online:true,busy:true})),[MODEL,GROQ_QWEN_MODEL]);
  assert.equal(providerModel(env,'groq'),GROQ_MODEL);
  assert.equal(cloudSettings(env).groqConfigured,true);
  assert.ok(!JSON.stringify(cloudSettings(env)).includes(env.GROQ_API_KEY));
@@ -95,11 +96,11 @@ test('Gemma fallback has provider-compatible parameters and preserves existing o
  assert.equal(providerModel({...config,QWEN_MODEL:'legacy'},'cloud'),'legacy');
  assert.equal(providerModel({...config,QWEN_MODEL:'legacy',CLOUDFLARE_MODEL:MODEL},'cloud'),MODEL);
 });
-test('GPT-OSS is primary; Gemini is next and OpenRouter remains evaluation-only',()=>{
+test('Gemini, Gemma, Qwen order is default and OpenRouter remains evaluation-only',()=>{
  const config={...env,GEMINI_API_KEY:'gemini-secret-test',OPENROUTER_API_KEY:'router-secret-test'};
- assert.deepEqual(providerPlan(config,'cloud'),['groq','gemini','gemini-lite','groq-qwen','cloud']);
- assert.deepEqual(providerPlan(config,'auto',{online:true}),['groq','gemini','gemini-lite','groq-qwen','cloud','local']);
- assert.deepEqual(providerPlan({GEMINI_API_KEY:'x',OPENROUTER_API_KEY:'y'},'cloud'),['gemini','gemini-lite']);
+ assert.deepEqual(models(providerPlan(config,'cloud')),[GEMINI_MODELS[0],MODEL,GROQ_QWEN_MODEL,GEMINI_FLASH_LITE_MODEL]);
+ assert.deepEqual(models(providerPlan(config,'auto',{online:true})),[GEMINI_MODELS[0],MODEL,GROQ_QWEN_MODEL,GEMINI_FLASH_LITE_MODEL,'local']);
+ assert.deepEqual(models(providerPlan({GEMINI_API_KEY:'x',OPENROUTER_API_KEY:'y'},'cloud')),[GEMINI_MODELS[0],GEMINI_FLASH_LITE_MODEL]);
  assert.equal(evaluationSelection(config,{},'gemini',GEMINI_MODELS[0]).configured,true);
  assert.equal(evaluationSelection(env,{},'gemini',GEMINI_MODELS[0]).configured,false);
  assert.equal(evaluationSelection(config,{},'openrouter','z-ai/glm-5.3'),null);
@@ -125,14 +126,14 @@ test('explicit model evaluation never silently substitutes another model',async(
  await assert.rejects(()=>collect(inferWithFallback({OPENROUTER_API_KEY:'mock-key'},msg,undefined,choice,{fetch:async()=>new Response('private upstream error',{status:429})})),/HTTP 429/);
 });
 
-test('Gemini quota and GPT quota fall through to Qwen with actual Groq label',async()=>{
- const config={...env,GEMINI_API_KEY:'mock-gemini'};
- const routes=providerPlan(config,'cloud'),used=[];
- const choice={provider:routes.shift(),nextProvider:async()=>routes.shift()};
+test('Gemini and Gemma quota fall through to Qwen with actual Groq label',async()=>{
+ const used=[],config={...env,GEMINI_API_KEY:'mock-gemini',AI:{run:async(model)=>{used.push(model);throw Error('quota')}}};
+ const routes=providerPlan(config,'cloud');
+ const choice={route:routes.shift(),nextProvider:async()=>routes.shift()};
  const fetch=async(url,init)=>{const b=JSON.parse(init.body),model=b.model||(url.includes('gemini-3.8-flash:')?'gemini-3.8-flash':'unknown');used.push(model);if(model!==GROQ_QWEN_MODEL)return new Response('quota',{status:429});return sse('data: {"choices":[{"delta":{"content":"In character."}}]}\n\ndata: [DONE]\n\n')};
  assert.deepEqual(await collect(inferWithFallback(config,msg,undefined,choice,{fetch})),[{provider:'groq',model:GROQ_QWEN_MODEL},{delta:'In character.'}]);
- assert.deepEqual(used,[GROQ_MODEL,GEMINI_MODELS[0],GEMINI_FLASH_LITE_MODEL,GROQ_QWEN_MODEL]);
- assert.deepEqual(providerPlan({...env,GROQ_MODEL:GROQ_QWEN_MODEL},'cloud'),['groq','cloud']);
+ assert.deepEqual(used,[GEMINI_MODELS[0],MODEL,GROQ_QWEN_MODEL]);
+ assert.deepEqual(models(providerPlan({...env,GROQ_MODEL:GROQ_QWEN_MODEL},'cloud')),[MODEL,GROQ_QWEN_MODEL]);
 });
 
 test('Gemini 3.8 uses native streaming with low thinking, preserved roles and no thought output',async()=>{
@@ -148,10 +149,10 @@ test('Gemini 3.8 uses native streaming with low thinking, preserved roles and no
  assert.deepEqual(await collect(infer({GEMINI_API_KEY:'test-key'},messages,undefined,{provider:'gemini',model,fetch})),['Hello']);
 });
 
-test('GPT quota and slow Gemini attempts fall back to Qwen without aborting the entire turn',async()=>{
- const config={...env,GEMINI_API_KEY:'mock-gemini'};
+test('slow Gemini and unavailable Gemma fall back to Qwen without aborting the entire turn',async()=>{
+ const config={...env,GEMINI_API_KEY:'mock-gemini',AI:{run:async()=>{throw Error('quota')}}};
  const routes=providerPlan(config,'cloud');
- const choice={provider:routes.shift(),nextProvider:async()=>routes.shift()};
+ const choice={route:routes.shift(),nextProvider:async()=>routes.shift()};
  let timeoutObserved=0;
  const fetch=async(url,init)=>{
   if(JSON.parse(init.body).model===GROQ_MODEL)return new Response('quota',{status:429});
@@ -160,17 +161,17 @@ test('GPT quota and slow Gemini attempts fall back to Qwen without aborting the 
  };
  const caller=new AbortController();
  const result=await collect(inferWithFallback(config,msg,caller.signal,choice,{fetch,firstTextTimeoutMs:5}));
- assert.equal(timeoutObserved,2);assert.equal(caller.signal.aborted,false);
+ assert.equal(timeoutObserved,1);assert.equal(caller.signal.aborted,false);
  assert.deepEqual(result,[{provider:'groq',model:GROQ_QWEN_MODEL},{delta:'Qwen reply.'}]);
 });
 
-test('GPT and Helium limits switch to Flash-Lite before Qwen; report exact model and hide thought text',async()=>{
- const config={...env,GEMINI_API_KEY:'mock-gemini'};
- const routes=providerPlan(config,'cloud'),calls=[];
- const choice={provider:routes.shift(),nextProvider:async()=>routes.shift()};
+test('Helium, Gemma and Qwen limits switch to Flash-Lite; report exact model and hide thought text',async()=>{
+ const calls=[],config={...env,GEMINI_API_KEY:'mock-gemini',AI:{run:async(model)=>{calls.push(model);throw Error('quota')}}};
+ const routes=providerPlan(config,'cloud');
+ const choice={route:routes.shift(),nextProvider:async()=>routes.shift()};
  const fetch=async(url,init)=>{
   const b=JSON.parse(init.body);calls.push(b.model);
-  if(b.model===GROQ_MODEL)return new Response('quota',{status:429});
+  if(b.model===GROQ_QWEN_MODEL)return new Response('quota',{status:429});
   assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
   if(b.model==='gemini-helium')return new Response('quota',{status:429});
   assert.equal(b.model,GEMINI_FLASH_LITE_MODEL);
@@ -179,9 +180,9 @@ test('GPT and Helium limits switch to Flash-Lite before Qwen; report exact model
   return sse('data: {"choices":[{"delta":{"reasoning_content":"hidden"}}]}\n\ndata: {"choices":[{"delta":{"content":"Still here."}}]}\n\ndata: [DONE]\n\n');
  };
  assert.deepEqual(await collect(inferWithFallback(config,msg,undefined,choice,{fetch})),[{provider:'gemini',model:GEMINI_FLASH_LITE_MODEL},{delta:'Still here.'}]);
- assert.deepEqual(calls,[GROQ_MODEL,'gemini-helium',GEMINI_FLASH_LITE_MODEL]);
+ assert.deepEqual(calls,['gemini-helium',MODEL,GROQ_QWEN_MODEL,GEMINI_FLASH_LITE_MODEL]);
  assert.equal(cloudSettings(config).geminiFallbackModel,GEMINI_FLASH_LITE_MODEL);
- assert.deepEqual(providerPlan({...config,GEMINI_MODEL:GEMINI_FLASH_LITE_MODEL},'cloud'),['groq','gemini','groq-qwen','cloud']);
+ assert.deepEqual(models(providerPlan({...config,GEMINI_MODEL:GEMINI_FLASH_LITE_MODEL},'cloud')),[GEMINI_FLASH_LITE_MODEL,MODEL,GROQ_QWEN_MODEL]);
  assert.equal(cloudSettings({...config,GEMINI_MODEL:GEMINI_FLASH_LITE_MODEL}).geminiFallbackModel,null);
 });
 test('Flash-Lite uses an independent 500/day and 15/minute budget, shared by chat and evaluation',()=>{
@@ -193,9 +194,9 @@ test('Flash-Lite uses an independent 500/day and 15/minute budget, shared by cha
  assert.ok(!primary.some(a=>fallback.some(b=>a.key===b.key)));
 });
 
-test('successful GPT response does not contact fallback providers',async()=>{
+test('successful first Gemini response does not contact fallback providers',async()=>{
  const cfg={...env,GEMINI_API_KEY:'test'}, routes=providerPlan(cfg,'cloud'),calls=[];
- const choice={provider:routes.shift(),nextProvider:async()=>routes.shift()};
+ const choice={route:routes.shift(),nextProvider:async()=>routes.shift()};
  const result=await collect(inferWithFallback(cfg,msg,undefined,choice,{fetch:async(url,init)=>{calls.push(JSON.parse(init.body).model);return sse('data: {"choices":[{"delta":{"content":"In character."}}]}\n\n')}}));
- assert.deepEqual(calls,[GROQ_MODEL]);assert.deepEqual(result,[{provider:'groq',model:GROQ_MODEL},{delta:'In character.'}]);
+ assert.deepEqual(calls,[GEMINI_MODELS[0]]);assert.deepEqual(result,[{provider:'gemini',model:GEMINI_MODELS[0]},{delta:'In character.'}]);
 });

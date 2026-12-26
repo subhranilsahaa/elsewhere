@@ -1,3 +1,4 @@
+import {routingState,validateRouting} from './model-routing.js';
 // One authenticated outbound agent and one inference job at a time.
 import {issueCode,exchangeCode,revokeDevice,hash,equalDigest} from './pairing.js';
 const enc=new TextEncoder();
@@ -8,8 +9,8 @@ export class LocalBridge {
  socket(){return this.ctx.getWebSockets('agent').find(ws=>ws.readyState===1)}
  status(){const ws=this.socket(),meta=ws?.deserializeAttachment?.();return {online:!!ws&&!!meta?.model,busy:!!this.job,model:meta?.model||null}}
  async configuration(){
-  const storage=this.ctx.storage,device=await storage.get('device'),pending=await storage.get('pairing'),mode=await storage.get('mode'),legacyDisabled=await storage.get('legacyDisabled');
-  return {...this.status(),paired:!!device||(!legacyDisabled&&this.env.LOCAL_BRIDGE_KEY?.length>=32),pairedAt:device?.pairedAt||null,pendingUntil:pending?.expiresAt>Date.now()&&pending.attempts<8?pending.expiresAt:null,mode:mode||null};
+  const storage=this.ctx.storage,device=await storage.get('device'),pending=await storage.get('pairing'),mode=await storage.get('mode'),legacyDisabled=await storage.get('legacyDisabled'),routing=await storage.get('modelRouting');
+  return {...this.status(),routing:routing??null,paired:!!device||(!legacyDisabled&&this.env.LOCAL_BRIDGE_KEY?.length>=32),pairedAt:device?.pairedAt||null,pendingUntil:pending?.expiresAt>Date.now()&&pending.attempts<8?pending.expiresAt:null,mode:mode||null};
  }
  async authorized(req){
   const authorization=req.headers.get('Authorization')||'';
@@ -28,6 +29,19 @@ export class LocalBridge {
  async fetch(req){
   const path=new URL(req.url).pathname;
   if(path==='/status')return reply(await this.configuration());
+  if(path==='/model-routing'&&req.method==='PUT'){
+   let data,entries;try{data=await req.json();entries=validateRouting(this.env,this.status(),data?.entries);if(!Number.isInteger(data.revision)||data.revision<0)throw Error('Invalid revision.')}catch(e){return reply({error:e.message||'Invalid model priority'},400)}
+   const saved=await this.ctx.storage.transaction(async tx=>{
+    const before=await tx.get('modelRouting');
+    if((before?.revision||0)!==data.revision)return null;
+    const value={revision:data.revision+1,entries};
+    await tx.put('modelRouting',value);
+    return value;
+   });
+   if(!saved)return reply({error:'Model priority changed in another tab. Reload and try again.'},409);
+   return reply(routingState(this.env,await this.configuration(),saved));
+  }
+
   // These routes are private Durable Object RPCs; the Worker authenticates admin actions.
   if(path==='/pair/issue'&&req.method==='POST')return reply(await issueCode(this.ctx.storage));
   if(path==='/pair/exchange'&&req.method==='POST'){
@@ -87,7 +101,7 @@ export class LocalBridge {
 }
 export function bridgeStub(env){return env.LOCAL_BRIDGE?.get(env.LOCAL_BRIDGE.idFromName('elsewhere-local-v1'))}
 export async function localStatus(env){
- if(!env.LOCAL_BRIDGE)return {online:false,busy:false,model:null,paired:false,mode:null};
- try{const res=await bridgeStub(env).fetch('http://local-bridge/status');return await res.json()}catch{return {online:false,busy:false,model:null,paired:false,mode:null}}
+ if(!env.LOCAL_BRIDGE)return {online:false,busy:false,model:null,paired:false,mode:null,routingUnavailable:true};
+ try{const res=await bridgeStub(env).fetch('http://local-bridge/status');if(!res.ok)throw Error('Settings unavailable');return await res.json()}catch{return {online:false,busy:false,model:null,paired:false,mode:null,routingUnavailable:true}}
 }
 export function inferenceMode(env,local={}){return ['cloud','local','auto'].includes(local.mode)?local.mode:['cloud','local','auto'].includes(env.INFERENCE_MODE)?env.INFERENCE_MODE:(env.LOCAL_BRIDGE_KEY?.length>=32?'auto':'cloud')}

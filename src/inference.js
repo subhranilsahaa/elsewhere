@@ -1,12 +1,7 @@
 import {bridgeStub} from './local-bridge.js';
-export const MODEL='@cf/google/gemma-4-26b-a4b-it';
-export const GROQ_MODEL='openai/gpt-oss-120b';
-export const GROQ_QWEN_MODEL='qwen/qwen3.8-27b';
-export const GROQ_MODELS=[GROQ_MODEL,'openai/gpt-oss-20b',GROQ_QWEN_MODEL];
-export const CLOUD_MODELS=[MODEL,'@cf/qwen/qwen3.8-27b','@cf/openai/gpt-oss-120b','@cf/meta/llama-3.3-70b-instruct-fp8-fast'];
+import {MODEL,GROQ_MODEL,GROQ_QWEN_MODEL,GROQ_MODELS,CLOUD_MODELS,GEMINI_FLASH_LITE_MODEL,GEMINI_MODELS} from './model-routing.js';
+export {MODEL,GROQ_MODEL,GROQ_QWEN_MODEL,GROQ_MODELS,CLOUD_MODELS,GEMINI_FLASH_LITE_MODEL,GEMINI_MODELS,providerPlan} from './model-routing.js';
 export const OPENROUTER_MODELS=['google/gemma-4-31b-it:free','z-ai/glm-5.3-20260816:free'];
-export const GEMINI_FLASH_LITE_MODEL='gemini-3.5-flash-lite';
-export const GEMINI_MODELS=['gemini-helium','gemini-3.8-flash','gemini-4-hydrogen',GEMINI_FLASH_LITE_MODEL];
 const extras={openrouter:OPENROUTER_MODELS,gemini:GEMINI_MODELS};
 export function modelChoices(env,local={}){
  return [{provider:'groq',models:[...new Set([providerModel(env,'groq'),...GROQ_MODELS])],configured:!!env.GROQ_API_KEY},
@@ -36,12 +31,6 @@ export function groqFailure(status,payload){
  return 'request failed (HTTP '+status+').';
 }
 
-export function providerPlan(env,mode,local={}){
- const providers=[];
- if(mode!=='local'){if(env.GROQ_API_KEY)providers.push('groq');if(env.GEMINI_API_KEY){providers.push('gemini');if(providerModel(env,'gemini')!==GEMINI_FLASH_LITE_MODEL)providers.push('gemini-lite')}if(env.GROQ_API_KEY&&providerModel(env,'groq')!==GROQ_QWEN_MODEL)providers.push('groq-qwen');if(env.AI)providers.push('cloud')}
- if((mode==='local'||mode==='auto')&&local.online&&!local.busy)providers.push('local');
- return providers;
-}
 export function providerModel(env,provider,local={}){
  return provider==='gemini-lite'?GEMINI_FLASH_LITE_MODEL:provider==='groq-qwen'?GROQ_QWEN_MODEL:provider==='groq'?env.GROQ_MODEL||GROQ_MODEL:provider==='local'?local.model||'':provider==='cloud'?env.CLOUDFLARE_MODEL||env.QWEN_MODEL||MODEL:provider==='gemini'?env.GEMINI_MODEL||GEMINI_MODELS[0]:provider==='openrouter'?OPENROUTER_MODELS[0]:'';
 }
@@ -69,8 +58,10 @@ export function groqTransport(env,useGateway=true){
  return {url,headers};
 }
 export async function* inferWithFallback(env,messages,signal,choice,options={}){
- let provider=choice.provider;
- while(provider){
+ let route=choice.route||{provider:choice.provider,model:choice.model};
+ const explicit=choice.explicit??(!choice.route&&!!choice.model);
+ while(route?.provider){
+  const provider=route.provider;
   let started=false,firstTimer=null;
   // Keep the total caller deadline, but allow a slow primary to yield to the next
   // provider before the first visible token. Explicit evaluation keeps its full deadline.
@@ -78,9 +69,9 @@ export async function* inferWithFallback(env,messages,signal,choice,options={}){
   const cancel=()=>attempt.abort();
   if(signal?.aborted)return;
   signal?.addEventListener('abort',cancel,{once:true});
-  if(!choice.model&&(provider==='gemini'||provider==='gemini-lite'))firstTimer=setTimeout(()=>attempt.abort(),options.firstTextTimeoutMs??(provider==='gemini-lite'?10000:27000));
+  if(!explicit&&(provider==='gemini'||provider==='gemini-lite'))firstTimer=setTimeout(()=>attempt.abort(),options.firstTextTimeoutMs??((route.model===GEMINI_FLASH_LITE_MODEL||provider==='gemini-lite')?10000:27000));
   try{
-   const model=choice.model||providerModel(env,provider,choice.local);
+   const model=route.model||providerModel(env,provider,choice.local);
    const transportProvider=provider==='groq-qwen'?'groq':provider==='gemini-lite'?'gemini':provider;
    for await(const delta of infer(env,messages,attempt.signal,{...options,provider:transportProvider,model})){
     if(signal?.aborted)return;
@@ -95,8 +86,9 @@ export async function* inferWithFallback(env,messages,signal,choice,options={}){
    throw new Error('Empty reply');
   }catch(e){
    if(started||signal?.aborted)throw e;
-   provider=await choice.nextProvider();
-   if(!provider){if(choice.model)throw e;throw new Error('All available inference providers failed.');}
+   const next=await choice.nextProvider();
+   route=typeof next==='string'?{provider:next}:next;
+   if(!route){if(explicit)throw e;throw new Error('All available inference providers failed.');}
   }finally{clearTimeout(firstTimer);signal?.removeEventListener('abort',cancel);attempt.abort();}
  }
 }
