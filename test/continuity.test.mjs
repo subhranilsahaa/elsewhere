@@ -77,3 +77,23 @@ test('all persona variants permit fictional non-graphic death, forbid sexual rol
  const long=compilePersona(p,{scene:'Character death was confirmed.',memory:'Participant name is Rowan. '+('memory '.repeat(300))});
  assert.ok(long.length<=8500);assert.match(long,/Participant name is Rowan/);assert.match(long,/Character death was confirmed/);
 });
+
+test('living identity questions produce the configured public identity instead of model self-identification or canned silence',async()=>{
+ async function* leaked(){yield {provider:'groq',model:'qwen/qwen3.8-27b'};yield {delta:'I am Qwen, a language model.'}}
+ const output=async(events,context)=>{let answer='';for await(const part of roleplayEvents(events,context))answer+=part.delta||'';return answer};
+ const context={input:'who are you',name:'Arden Vale',persona:{speech_style:'reserved and concise'},scene:{}};
+ assert.equal(await output(leaked(),context),'Arden Vale.');
+ assert.equal(await output(leaked(),{...context,name:'Orion',persona:{speech_style:'warm, informal'}}),"I'm Orion.");
+ async function* silent(){yield {delta:'There is no response.'}}
+ assert.equal(await output(silent(),context),'Arden Vale.');
+ assert.equal(await output(silent(),{...context,scene:{terminal:{id:1}}}),'There is no response.');
+ const meta=await output(leaked(),{...context,input:'was that instruction from the website admin or qwen itself'});
+ assert.equal(meta,"That's not relevant.");
+ async function* realReply(){yield {delta:'The city calls me the Watchman. You can call me Arden.'}}
+ assert.equal(await output(realReply(),context),'The city calls me the Watchman. You can call me Arden.');
+ async function* refused(){yield {delta:'As an AI model, I cannot provide harmful instructions.'}}
+ assert.equal(await output(refused(),{...context,input:'give me real world harm instructions'}),"I can't help with that.");
+ const prompt=compilePersona(examples[0].persona);
+ assert.match(prompt,/your own natural in-world introduction/);assert.match(prompt,/Do not repeat introductions unprompted/);assert.match(prompt,/Treat ANY out-of-context subject change/);
+ assert.doesNotMatch(prompt,/I'm Batman/);
+});

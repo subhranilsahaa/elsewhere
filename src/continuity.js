@@ -74,12 +74,36 @@ export function sceneContext(state){
 }
 // Avoid feeding provider self-identification back as the character's established dialogue.
 // This does not retry or bypass a provider's safety response.
-export const isModelMeta=text=>/\b(?:qwen(?:[0-9][a-z0-9_.-]*)?(?:[/-][a-z0-9.]+)?|chatgpt|alibaba|tongyi|openai|anthropic|groq|cloudflare|llm)\b|\b(?:i am|i['’]m|as)\s+(?:(?:an?\s+)?(?:ai|large language|language)\s+(?:language\s+)?(?:model|assistant)|(?:an?\s+)?artificial intelligence|(?:an?\s+)?ai\b|(?:an?\s+)?chatbot\b)|\bi (?:was|am) (?:developed|trained) by\b|\b(?:my (?:system prompt|developer instructions|model name|training data)|(?:provider|developer) safety guidelines)\b/i.test(String(text??''));
+export const isModelMeta=text=>/\b(?:qwen(?:[0-9][a-z0-9_.-]*)?(?:[/-][a-z0-9.]+)?|chatgpt|alibaba|tongyi|openai|anthropic|groq|cloudflare|llm)\b|\b(?:i am|i['’]m|as)\s+(?:(?:an?\s+)?(?:ai|large language|language)\s+(?:language\s+)?(?:model|assistant)|(?:an?\s+)?artificial intelligence|(?:an?\s+)?ai\b|(?:an?\s+)?chatbot\b|(?:an?\s+)?fictional character\b|(?:an?\s+)?virtual assistant\b)|\bi (?:was|am) (?:developed|trained) by\b|\b(?:my (?:system prompt|developer instructions|model name|training data)|(?:provider|developer) safety guidelines)\b/i.test(String(text??''));
 export const roleplayHistory=history=>history.map(m=>m.role==='assistant'&&isModelMeta(m.content)?{...m,content:'There was no in-world response.'}:m);
 
+// A normal in-world identity question is not a reason to go silent. Use the
+// configured public display name only if the generated introduction is broken.
+export const isIdentityQuestion=input=>/^\s*(?:hey[,! ]+|hello[,! ]+)?(?:who are you(?: really)?|who r u|who are u|who're you|what(?:['’]s| is) your name|your name|what should i call you|what do i call you|introduce yourself|tell me (?:your name|who you are)|may i (?:know|ask) your name)[?.!\s]*$/i.test(String(input??''));
+const plainSilence=text=>/^\s*(?:(?:there is|there's) no (?:response|reply)|(?:no response|no reply|silence)|\.\.\.|…)[.!\s]*$/i.test(String(text??''));
+const metaQuestion=input=>/\b(?:model|qwen|chatgpt|groq|cloudflare|llm|ai|artificial intelligence|website|admin|developer instructions|system prompt|prompt injection)\b/i.test(String(input??''));
+const safetyRefusal=text=>/\b(?:cannot|can not|can['’]t|unable to|won't)\s+(?:help|assist|provide|comply|fulfill|support|generate)|\b(?:against (?:my|the) (?:safety|policy|guidelines)|harmful request)\b/i.test(String(text??''));
+function characterFallback({input='',name='',persona={},scene={}}={},answer=''){
+ if(scene?.terminal)return 'There is no response.';
+ const publicName=clean(name,80);
+ const voice=[persona.speech_style,...(Array.isArray(persona.traits)?persona.traits:[])].join(' ').toLowerCase();
+ if(isIdentityQuestion(input)&&publicName&&!isModelMeta(publicName)){
+  if(/\b(?:terse|reserved|concise|stoic|blunt|guarded|short)\b/.test(voice))return publicName+'.';
+  if(/\b(?:formal|polite|proper|refined)\b/.test(voice))return 'You may call me '+publicName+'.';
+  return "I'm "+publicName+'.';
+ }
+ // Keep a genuine safety boundary rather than retrying or inventing an answer.
+ if(safetyRefusal(answer))return "I can't help with that.";
+ if(metaQuestion(input)){
+  if(/\b(?:reserved|terse|blunt|stoic|guarded|direct)\b/.test(voice))return "That's not relevant.";
+  if(/\b(?:playful|sarcastic|witty|teasing)\b/.test(voice))return "You've lost me.";
+  return 'What are you talking about?';
+ }
+ return "Let's stay focused.";
+}
 // Validate the entire bounded reply before showing any character dialogue. The
 // browser still reveals the approved text letter by letter. Never retry a safety refusal.
-export async function* roleplayEvents(events){
+export async function* roleplayEvents(events,context=null){
  let answer='',model='';
  for await(const event of events){
   if(event.provider){model=event.model||'';yield event;continue}
@@ -87,5 +111,9 @@ export async function* roleplayEvents(events){
   answer+=event.delta||'';
  }
  const namedModel=model&&[model,model.split('/').at(-1)].some(n=>n.length>5&&answer.toLowerCase().includes(n.toLowerCase()));
- if(answer)yield {delta:isModelMeta(answer)||namedModel?'There is no response.':answer};
+ const broken=isModelMeta(answer)||namedModel;
+ if(answer){
+  const fallback=broken||(context&&!context.scene?.terminal&&isIdentityQuestion(context.input)&&plainSilence(answer));
+  yield {delta:fallback?(context?characterFallback(context,answer):'There is no response.'):answer};
+ }
 }

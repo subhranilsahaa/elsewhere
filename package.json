@@ -7,7 +7,8 @@
     "dev": "node dev.mjs",
     "test": "node --test test/*.test.mjs",
     "deploy": "wrangler deploy",
-    "test:ui": "node test/ui.mjs"
+    "test:ui": "node test/ui.mjs",
+    "test:history-ui": "node test/admin-history-ui.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0",
