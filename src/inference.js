@@ -5,7 +5,8 @@ export const GROQ_QWEN_MODEL='qwen/qwen3.8-27b';
 export const GROQ_MODELS=[GROQ_MODEL,'openai/gpt-oss-20b',GROQ_QWEN_MODEL];
 export const CLOUD_MODELS=[MODEL,'@cf/qwen/qwen3.8-27b','@cf/openai/gpt-oss-120b','@cf/meta/llama-3.3-70b-instruct-fp8-fast'];
 export const OPENROUTER_MODELS=['google/gemma-4-31b-it:free','z-ai/glm-5.3-20260816:free'];
-export const GEMINI_MODELS=['gemini-helium','gemini-3.8-flash','gemini-4-hydrogen','gemini-3.5-flash-lite'];
+export const GEMINI_FLASH_LITE_MODEL='gemini-3.5-flash-lite';
+export const GEMINI_MODELS=['gemini-helium','gemini-3.8-flash','gemini-4-hydrogen',GEMINI_FLASH_LITE_MODEL];
 const extras={openrouter:OPENROUTER_MODELS,gemini:GEMINI_MODELS};
 export function modelChoices(env,local={}){
  return [{provider:'groq',models:[...new Set([providerModel(env,'groq'),...GROQ_MODELS])],configured:!!env.GROQ_API_KEY},
@@ -37,14 +38,24 @@ export function groqFailure(status,payload){
 
 export function providerPlan(env,mode,local={}){
  const providers=[];
- if(mode!=='local'){if(env.GEMINI_API_KEY)providers.push('gemini');if(env.GROQ_API_KEY){providers.push('groq');if(providerModel(env,'groq')!==GROQ_QWEN_MODEL)providers.push('groq-qwen')}if(env.AI)providers.push('cloud')}
+ if(mode!=='local'){if(env.GEMINI_API_KEY){providers.push('gemini');if(providerModel(env,'gemini')!==GEMINI_FLASH_LITE_MODEL)providers.push('gemini-lite')}if(env.GROQ_API_KEY){providers.push('groq');if(providerModel(env,'groq')!==GROQ_QWEN_MODEL)providers.push('groq-qwen')}if(env.AI)providers.push('cloud')}
  if((mode==='local'||mode==='auto')&&local.online&&!local.busy)providers.push('local');
  return providers;
 }
 export function providerModel(env,provider,local={}){
- return provider==='groq-qwen'?GROQ_QWEN_MODEL:provider==='groq'?env.GROQ_MODEL||GROQ_MODEL:provider==='local'?local.model||'':provider==='cloud'?env.CLOUDFLARE_MODEL||env.QWEN_MODEL||MODEL:provider==='gemini'?env.GEMINI_MODEL||GEMINI_MODELS[0]:provider==='openrouter'?OPENROUTER_MODELS[0]:'';
+ return provider==='gemini-lite'?GEMINI_FLASH_LITE_MODEL:provider==='groq-qwen'?GROQ_QWEN_MODEL:provider==='groq'?env.GROQ_MODEL||GROQ_MODEL:provider==='local'?local.model||'':provider==='cloud'?env.CLOUDFLARE_MODEL||env.QWEN_MODEL||MODEL:provider==='gemini'?env.GEMINI_MODEL||GEMINI_MODELS[0]:provider==='openrouter'?OPENROUTER_MODELS[0]:'';
 }
-export function cloudSettings(env){return {groqConfigured:!!env.GROQ_API_KEY,groqModel:env.GROQ_MODEL||GROQ_MODEL,cloudModel:providerModel(env,'cloud'),cloudConfigured:!!env.AI,openrouterConfigured:!!env.OPENROUTER_API_KEY,geminiConfigured:!!env.GEMINI_API_KEY,geminiModel:providerModel(env,'gemini'),qwenModel:GROQ_QWEN_MODEL};}
+export function cloudSettings(env){return {groqConfigured:!!env.GROQ_API_KEY,groqModel:env.GROQ_MODEL||GROQ_MODEL,cloudModel:providerModel(env,'cloud'),cloudConfigured:!!env.AI,openrouterConfigured:!!env.OPENROUTER_API_KEY,geminiConfigured:!!env.GEMINI_API_KEY,geminiModel:providerModel(env,'gemini'),geminiFallbackModel:providerModel(env,'gemini')!==GEMINI_FLASH_LITE_MODEL?GEMINI_FLASH_LITE_MODEL:null,qwenModel:GROQ_QWEN_MODEL};}
+// Per-model app guards mirror the verified free-project quotas. Both live chat
+// and explicit evaluations share these counters. Keep Helium's old daily key
+// so existing usage is not reset by deployment.
+export function geminiQuotaPlan(model){
+ const lite=model===GEMINI_FLASH_LITE_MODEL,helium=model==='gemini-helium';
+ return [
+  {key:'gemini-minute:'+model,limit:lite?15:5,seconds:60},
+  {key:helium?'gemini-eval-global':'gemini-daily:'+model,limit:lite?500:20,seconds:86400}
+ ];
+}
 export function groqTransport(env,useGateway=true){
  const base='https://api.groq.com/openai/v1/chat/completions';
  const headers={Authorization:'Bearer '+env.GROQ_API_KEY,'Content-Type':'application/json'};
@@ -67,10 +78,10 @@ export async function* inferWithFallback(env,messages,signal,choice,options={}){
   const cancel=()=>attempt.abort();
   if(signal?.aborted)return;
   signal?.addEventListener('abort',cancel,{once:true});
-  if(!choice.model&&provider==='gemini')firstTimer=setTimeout(()=>attempt.abort(),options.firstTextTimeoutMs??27000);
+  if(!choice.model&&(provider==='gemini'||provider==='gemini-lite'))firstTimer=setTimeout(()=>attempt.abort(),options.firstTextTimeoutMs??(provider==='gemini-lite'?10000:27000));
   try{
    const model=choice.model||providerModel(env,provider,choice.local);
-   const transportProvider=provider==='groq-qwen'?'groq':provider;
+   const transportProvider=provider==='groq-qwen'?'groq':provider==='gemini-lite'?'gemini':provider;
    for await(const delta of infer(env,messages,attempt.signal,{...options,provider:transportProvider,model})){
     if(signal?.aborted)return;
     if(!started){

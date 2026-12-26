@@ -4,7 +4,7 @@ import {validatePersona,compilePersona,boundedHistory,compactMemory} from './per
 import {advanceSceneState,sceneContext,sceneReply,roleplayHistory,roleplayEvents} from './continuity.js';
 import {readAdminHistory} from './admin-history.js';
 import {transcriptResponse} from './transcripts.js';
-import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,modelChoices,evaluationSelection,GroqError} from './inference.js';
+import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,modelChoices,evaluationSelection,geminiQuotaPlan,GroqError} from './inference.js';
 import {DurableObject} from 'cloudflare:workers';
 import {LocalBridge as BridgeCore,bridgeStub,localStatus,inferenceMode} from './local-bridge.js';
 export class LocalBridge extends DurableObject {
@@ -51,7 +51,7 @@ async function chooseProvider(env,sql,owner,req,{evaluation=false,groqOnly=false
    try{
     if(p==='groq'||p==='groq-qwen'){const model=explicit?.model||providerModel(env,p,local),suffix=model==='qwen/qwen3.8-27b'?':qwen':'';if(!evaluation){await rate(sql,'groq-ip'+suffix+':'+ip,90,86400);await rate(sql,'groq-session'+suffix+':'+owner,60,86400)}await rate(sql,'groq-global'+(suffix?'':':'+model),90,86400)}
     else if(p==='cloud'){if(!evaluation){await rate(sql,'ip:'+ip,45,86400);await rate(sql,'session:'+owner,40,86400)}await rate(sql,'global',60,86400)}
-    else if(p==='gemini'){if(!evaluation){await rate(sql,'gemini-ip:'+ip,40,86400);await rate(sql,'gemini-session:'+owner,30,86400)}await rate(sql,'gemini-eval-global',40,86400)}
+    else if(p==='gemini'||p==='gemini-lite'){const model=explicit?.model||providerModel(env,p,local);for(const guard of geminiQuotaPlan(model))await rate(sql,guard.key,guard.limit,guard.seconds)}
     else if(p==='openrouter'){if(!evaluation)fail(403,'Provider is restricted to private evaluation.');await rate(sql,'openrouter-eval-global',45,86400)}
     else{await rate(sql,'local-session:'+owner,100,86400);await rate(sql,'local-global',150,86400)}
     return p;

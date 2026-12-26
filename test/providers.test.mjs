@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GROQ_MODEL,GROQ_QWEN_MODEL,MODEL,GEMINI_MODELS,OPENROUTER_MODELS,modelChoices,evaluationSelection,groqFailure,groqTransport} from '../src/inference.js';
+import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GROQ_MODEL,GROQ_QWEN_MODEL,MODEL,GEMINI_MODELS,GEMINI_FLASH_LITE_MODEL,geminiQuotaPlan,OPENROUTER_MODELS,modelChoices,evaluationSelection,groqFailure,groqTransport} from '../src/inference.js';
 const env={GROQ_API_KEY:'mock-test-key',AI:{run:async()=>({response:'CF fallback'})}};
 const msg=[{role:'user',content:'Hello'}];
 const collect=async(iter)=>{const out=[];for await(const event of iter)out.push(event);return out};
@@ -97,9 +97,9 @@ test('Gemma fallback has provider-compatible parameters and preserves existing o
 });
 test('Gemini is primary; OpenRouter remains evaluation-only',()=>{
  const config={...env,GEMINI_API_KEY:'gemini-secret-test',OPENROUTER_API_KEY:'router-secret-test'};
- assert.deepEqual(providerPlan(config,'cloud'),['gemini','groq','groq-qwen','cloud']);
- assert.deepEqual(providerPlan(config,'auto',{online:true}),['gemini','groq','groq-qwen','cloud','local']);
- assert.deepEqual(providerPlan({GEMINI_API_KEY:'x',OPENROUTER_API_KEY:'y'},'cloud'),['gemini']);
+ assert.deepEqual(providerPlan(config,'cloud'),['gemini','gemini-lite','groq','groq-qwen','cloud']);
+ assert.deepEqual(providerPlan(config,'auto',{online:true}),['gemini','gemini-lite','groq','groq-qwen','cloud','local']);
+ assert.deepEqual(providerPlan({GEMINI_API_KEY:'x',OPENROUTER_API_KEY:'y'},'cloud'),['gemini','gemini-lite']);
  assert.equal(evaluationSelection(config,{},'gemini',GEMINI_MODELS[0]).configured,true);
  assert.equal(evaluationSelection(env,{},'gemini',GEMINI_MODELS[0]).configured,false);
  assert.equal(evaluationSelection(config,{},'openrouter','z-ai/glm-5.3'),null);
@@ -131,7 +131,7 @@ test('Gemini quota and GPT quota fall through to Qwen with actual Groq label',as
  const choice={provider:routes.shift(),nextProvider:async()=>routes.shift()};
  const fetch=async(url,init)=>{const b=JSON.parse(init.body),model=b.model||(url.includes('gemini-3.8-flash:')?'gemini-3.8-flash':'unknown');used.push(model);if(model!==GROQ_QWEN_MODEL)return new Response('quota',{status:429});return sse('data: {"choices":[{"delta":{"content":"In character."}}]}\n\ndata: [DONE]\n\n')};
  assert.deepEqual(await collect(inferWithFallback(config,msg,undefined,choice,{fetch})),[{provider:'groq',model:GROQ_QWEN_MODEL},{delta:'In character.'}]);
- assert.deepEqual(used,[GEMINI_MODELS[0],GROQ_MODEL,GROQ_QWEN_MODEL]);
+ assert.deepEqual(used,[GEMINI_MODELS[0],GEMINI_FLASH_LITE_MODEL,GROQ_MODEL,GROQ_QWEN_MODEL]);
  assert.deepEqual(providerPlan({...env,GROQ_MODEL:GROQ_QWEN_MODEL},'cloud'),['groq','cloud']);
 });
 
@@ -152,13 +152,41 @@ test('a slow Gemini first token falls back to GPT without aborting the entire tu
  const config={...env,GEMINI_API_KEY:'mock-gemini'};
  const routes=providerPlan(config,'cloud');
  const choice={provider:routes.shift(),nextProvider:async()=>routes.shift()};
- let timeoutObserved=false;
+ let timeoutObserved=0;
  const fetch=async(url,init)=>{
-  if(url.includes('generativelanguage'))return await new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>{timeoutObserved=true;reject(new Error('aborted'))},{once:true}));
+  if(url.includes('generativelanguage'))return await new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>{timeoutObserved++;reject(new Error('aborted'))},{once:true}));
   return sse('data: {"choices":[{"delta":{"content":"GPT reply."}}]}\n\ndata: [DONE]\n\n');
  };
  const caller=new AbortController();
  const result=await collect(inferWithFallback(config,msg,caller.signal,choice,{fetch,firstTextTimeoutMs:5}));
- assert.equal(timeoutObserved,true);assert.equal(caller.signal.aborted,false);
+ assert.equal(timeoutObserved,2);assert.equal(caller.signal.aborted,false);
  assert.deepEqual(result,[{provider:'groq',model:GROQ_MODEL},{delta:'GPT reply.'}]);
+});
+
+test('Helium limit switches to Flash-Lite before using Groq; report exact model and hide thought text',async()=>{
+ const config={...env,GEMINI_API_KEY:'mock-gemini'};
+ const routes=providerPlan(config,'cloud'),calls=[];
+ const choice={provider:routes.shift(),nextProvider:async()=>routes.shift()};
+ const fetch=async(url,init)=>{
+  const b=JSON.parse(init.body);calls.push(b.model);
+  assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+  if(b.model==='gemini-helium')return new Response('quota',{status:429});
+  assert.equal(b.model,GEMINI_FLASH_LITE_MODEL);
+  assert.equal(init.headers.Authorization,'Bearer mock-gemini');
+  assert.equal(b.reasoning_effort,'minimal');
+  return sse('data: {"choices":[{"delta":{"reasoning_content":"hidden"}}]}\n\ndata: {"choices":[{"delta":{"content":"Still here."}}]}\n\ndata: [DONE]\n\n');
+ };
+ assert.deepEqual(await collect(inferWithFallback(config,msg,undefined,choice,{fetch})),[{provider:'gemini',model:GEMINI_FLASH_LITE_MODEL},{delta:'Still here.'}]);
+ assert.deepEqual(calls,['gemini-helium',GEMINI_FLASH_LITE_MODEL]);
+ assert.equal(cloudSettings(config).geminiFallbackModel,GEMINI_FLASH_LITE_MODEL);
+ assert.deepEqual(providerPlan({...config,GEMINI_MODEL:GEMINI_FLASH_LITE_MODEL},'cloud'),['gemini','groq','groq-qwen','cloud']);
+ assert.equal(cloudSettings({...config,GEMINI_MODEL:GEMINI_FLASH_LITE_MODEL}).geminiFallbackModel,null);
+});
+test('Flash-Lite uses an independent 500/day and 15/minute budget, shared by chat and evaluation',()=>{
+ const primary=geminiQuotaPlan('gemini-helium'),fallback=geminiQuotaPlan(GEMINI_FLASH_LITE_MODEL);
+ assert.deepEqual(primary.map(x=>[x.limit,x.seconds]),[[5,60],[20,86400]]);
+ assert.deepEqual(fallback.map(x=>[x.limit,x.seconds]),[[15,60],[500,86400]]);
+ assert.equal(primary[1].key,'gemini-eval-global');
+ assert.equal(fallback[1].key,'gemini-daily:gemini-3.5-flash-lite');
+ assert.ok(!primary.some(a=>fallback.some(b=>a.key===b.key)));
 });
