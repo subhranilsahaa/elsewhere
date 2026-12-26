@@ -108,8 +108,8 @@ test('Gemini is primary; OpenRouter remains evaluation-only',()=>{
  assert.ok(!JSON.stringify(modelChoices(config)).includes('secret-test'));
 });
 test('Gemini uses the official server-side API, exact selected model and visible text only',async()=>{
- const model=GEMINI_MODELS[0],config={GEMINI_API_KEY:'mock-gemini-key'};
- const mock=async(url,init)=>{assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');assert.equal(init.headers.Authorization,'Bearer mock-gemini-key');assert.equal(init.redirect,'manual');const b=JSON.parse(init.body);assert.equal(b.model,model);assert.equal(b.reasoning_effort,'low');assert.equal(b.stream,true);assert.ok(b.max_tokens<=768);return sse('data: {"choices":[{"delta":{"reasoning_content":"private"}}]}\n\ndata: {"choices":[{"delta":{"content":"In-world reply"}}]}\n\ndata: [DONE]\n\n')};
+ const model='gemini-helium',config={GEMINI_API_KEY:'mock-gemini-key'};
+ const mock=async(url,init)=>{assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');assert.equal(init.headers.Authorization,'Bearer mock-gemini-key');assert.equal(init.redirect,'manual');const b=JSON.parse(init.body);assert.equal(b.model,model);assert.equal(b.reasoning_effort,'minimal');assert.equal(b.stream,true);assert.ok(b.max_tokens<=768);return sse('data: {"choices":[{"delta":{"reasoning_content":"private"}}]}\n\ndata: {"choices":[{"delta":{"content":"In-world reply"}}]}\n\ndata: [DONE]\n\n')};
  const choice={provider:'gemini',model,nextProvider:async()=>null};
  assert.deepEqual(await collect(inferWithFallback(config,msg,undefined,choice,{fetch:mock,maxTokens:420})),[{provider:'gemini',model},{delta:'In-world reply'}]);
 });
@@ -129,8 +129,21 @@ test('Gemini quota and GPT quota fall through to Qwen with actual Groq label',as
  const config={...env,GEMINI_API_KEY:'mock-gemini'};
  const routes=providerPlan(config,'cloud'),used=[];
  const choice={provider:routes.shift(),nextProvider:async()=>routes.shift()};
- const fetch=async(url,init)=>{const b=JSON.parse(init.body);used.push(b.model);if(b.model!==GROQ_QWEN_MODEL)return new Response('quota',{status:429});return sse('data: {"choices":[{"delta":{"content":"In character."}}]}\n\ndata: [DONE]\n\n')};
+ const fetch=async(url,init)=>{const b=JSON.parse(init.body),model=b.model||(url.includes('gemini-3.8-flash:')?'gemini-3.8-flash':'unknown');used.push(model);if(model!==GROQ_QWEN_MODEL)return new Response('quota',{status:429});return sse('data: {"choices":[{"delta":{"content":"In character."}}]}\n\ndata: [DONE]\n\n')};
  assert.deepEqual(await collect(inferWithFallback(config,msg,undefined,choice,{fetch})),[{provider:'groq',model:GROQ_QWEN_MODEL},{delta:'In character.'}]);
  assert.deepEqual(used,[GEMINI_MODELS[0],GROQ_MODEL,GROQ_QWEN_MODEL]);
  assert.deepEqual(providerPlan({...env,GROQ_MODEL:GROQ_QWEN_MODEL},'cloud'),['groq','cloud']);
+});
+
+test('Gemini 3.8 uses native streaming with low thinking, preserved roles and no thought output',async()=>{
+ const model='gemini-3.8-flash',messages=[{role:'system',content:'Stay in character.'},{role:'assistant',content:'Hello.'},{role:'user',content:'Who are you?'}];
+ const fetch=async(url,init)=>{
+  assert.equal(url,'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse');
+  assert.equal(init.headers['x-goog-api-key'],'test-key');assert.equal(init.redirect,'manual');
+  const b=JSON.parse(init.body);assert.equal(b.systemInstruction.parts[0].text,'Stay in character.');
+  assert.deepEqual(b.contents.map(x=>x.role),['model','user']);
+  assert.deepEqual(b.generationConfig.thinkingConfig,{thinkingLevel:'LOW',includeThoughts:false});
+  return sse('data: {"candidates":[{"content":{"parts":[{"text":"hidden", "thought":true},{"text":"Hello"}]}}]}\n\n');
+ };
+ assert.deepEqual(await collect(infer({GEMINI_API_KEY:'test-key'},messages,undefined,{provider:'gemini',model,fetch})),['Hello']);
 });

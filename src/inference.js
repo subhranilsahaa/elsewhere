@@ -86,10 +86,34 @@ export function extractDelta(payload){
  if(typeof payload?.choices?.[0]?.message?.content==='string')return payload.choices[0].message.content;
  return '';
 }
-export async function* parseSSE(stream){
+export async function* parseSSE(stream,extract=extractDelta){
  const reader=stream.getReader(), decoder=new TextDecoder();let buffer='';
- try{while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});const lines=buffer.split('\n');buffer=lines.pop();for(let line of lines){line=line.trim();if(!line.startsWith('data:'))continue;const data=line.slice(5).trim();if(data==='[DONE]')return;const payload=JSON.parse(data);if(payload.error)throw new Error('Inference service error');const delta=extractDelta(payload);if(delta)yield delta}}}
+ try{while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});const lines=buffer.split('\n');buffer=lines.pop();for(let line of lines){line=line.trim();if(!line.startsWith('data:'))continue;const data=line.slice(5).trim();if(data==='[DONE]')return;const payload=JSON.parse(data);if(payload.error)throw new Error('Inference service error');const delta=extract(payload);if(delta)yield delta}}}
  finally{try{await reader.cancel()}catch{}reader.releaseLock()}
+}
+function extractGeminiDelta(payload){
+ return (payload?.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought&&typeof p.text==='string').map(p=>p.text).join('');
+}
+async function* inferGeminiNative(env,model,messages,signal,options){
+ const system=messages.filter(m=>m.role==='system').map(m=>m.content).join('\n');
+ const contents=[];
+ for(const m of messages){
+  if(m.role!=='user'&&m.role!=='assistant')continue;
+  const role=m.role==='assistant'?'model':'user',part={text:String(m.content||'')};
+  if(!part.text)continue;
+  if(contents.at(-1)?.role===role)contents.at(-1).parts.push(part);else contents.push({role,parts:[part]});
+ }
+ // Native Gemini accepts a separate system instruction, and 3.8 supports low, not minimal, thinking.
+ const payload={contents,generationConfig:{maxOutputTokens:Math.max(1536,options.maxTokens||700),thinkingConfig:{thinkingLevel:'LOW',includeThoughts:false},temperature:0.75,topP:0.9}};
+ if(system)payload.systemInstruction={parts:[{text:system}]};
+ const url='https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':streamGenerateContent?alt=sse';
+ const init={method:'POST',redirect:'manual',headers:{'x-goog-api-key':env.GEMINI_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(payload),signal};
+ let response;
+ try{response=await (options.fetch||fetch)(url,init)}catch{throw new Error('Gemini network request failed.')}
+ if(!response.ok||!response.body){try{await response.body?.cancel()}catch{}throw new Error('Gemini request failed (HTTP '+response.status+').'+(response.status===429?' Rate limit or quota reached.':''))}
+ let returned=false;
+ for await(const delta of parseSSE(response.body,extractGeminiDelta)){if(signal?.aborted)return;returned=true;yield delta}
+ if(!returned&&!signal?.aborted)throw new Error('Gemini returned no visible dialogue.');
 }
 export async function* infer(env,messages,signal,options={}){
  if(options.provider==='local'){const stub=bridgeStub(env);if(!stub)throw Error('Local bridge not configured.');const response=await stub.fetch('http://local-bridge/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages,maxTokens:options.maxTokens||700}),signal});if(!response.ok){const j=await response.json().catch(()=>({}));throw Error(j.error||'Local inference unavailable.')}for await(const delta of parseSSE(response.body)){if(signal?.aborted)break;yield delta}return;}
@@ -123,6 +147,7 @@ export async function* infer(env,messages,signal,options={}){
   const provider=options.provider,gemini=provider==='gemini',label=gemini?'Gemini':'OpenRouter';
   const model=options.model||providerModel(env,provider),key=gemini?env.GEMINI_API_KEY:env.OPENROUTER_API_KEY;
   if(!key||!extras[provider].includes(model))throw new Error(label+' is not configured for this model.');
+  if(gemini&&model==='gemini-3.8-flash'){yield* inferGeminiNative(env,model,messages,signal,options);return;}
   const url=gemini?'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions':'https://openrouter.ai/api/v1/chat/completions';
   const payload={model,messages,stream:true,max_tokens:Math.max(options.maxTokens||700,768),temperature:0.75,top_p:0.9};
   if(gemini)payload.reasoning_effort=model==='gemini-4-hydrogen'||model==='gemini-3.8-flash'?'low':'minimal';
