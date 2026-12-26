@@ -1,7 +1,7 @@
 import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat} from './accounts.js';
 import {neon} from '@neondatabase/serverless';
 import {validatePersona,compilePersona,boundedHistory,compactMemory} from './persona.js';
-import {infer,MODEL} from './inference.js';
+import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings} from './inference.js';
 import {DurableObject} from 'cloudflare:workers';
 import {LocalBridge as BridgeCore,bridgeStub,localStatus,inferenceMode} from './local-bridge.js';
 export class LocalBridge extends DurableObject {
@@ -31,16 +31,25 @@ const publicChar=r=>({id:r.id,slug:r.slug,name:r.display_name,universe:r.univers
 const adminChar=r=>({...publicChar(r),persona:r.persona});
 const conversation=(r,msgs=[])=>({id:r.id,characterId:r.character_id,name:r.display_name,personaVersion:Number(r.version),test:r.private_test,updated:new Date(r.updated_at).getTime(),messages:msgs.map(m=>({role:m.role,content:m.content}))});
 async function rate(sql,key,limit,seconds){const bucket=key+':'+Math.floor(Date.now()/(seconds*1000));let rows=await sql`INSERT INTO rate_limits(bucket,count,expires_at) VALUES (${bucket},1,now()+(${seconds}::int*interval '1 second')) ON CONFLICT(bucket) DO UPDATE SET count=rate_limits.count+1 RETURNING count`;if(rows[0].count>limit)fail(429,'Rate limit reached. Please try again later.')}
-async function chooseProvider(env,sql,owner,req,{evaluation=false}={}){
+async function chooseProvider(env,sql,owner,req,{evaluation=false,groqOnly=false}={}){
  const local=await localStatus(env),mode=inferenceMode(env,local);
- let provider=mode==='local'||!env.AI?'local':'cloud';
- if(provider==='local'&&(!local.online||local.busy))fail(503,local.busy?'Local model is busy. Try again shortly.':'Local model is offline. Start the laptop bridge or switch to cloud.');
- const chargeLocal=async()=>{if(!local.online||local.busy)fail(429,'Cloud inference quota reached. Local model is not available.');await rate(sql,'local-session:'+owner,100,86400);await rate(sql,'local-global',150,86400);return 'local'};
- if(provider==='cloud'){
-  try{if(!evaluation){const ip=await sign(env.SESSION_SECRET,'ip:'+(req.headers.get('CF-Connecting-IP')||'unknown'));await rate(sql,'ip:'+ip,45,86400);await rate(sql,'session:'+owner,40,86400)}await rate(sql,'global',60,86400)}
-  catch(e){if(e.status!==429)throw e;if(mode==='auto'&&local.online&&!local.busy)return {provider:await chargeLocal(),local,chargeLocal,mode};fail(429,'Cloud daily inference quota reached. Try again after 00:00 UTC, or connect the local model.')}
- }else{await chargeLocal()}
- return {provider,local,chargeLocal,mode};
+ const candidates=groqOnly?(env.GROQ_API_KEY?['groq']:[]):providerPlan(env,mode,local);
+ if(!candidates.length)fail(503,groqOnly?'Groq is not configured.':mode==='local'?(local.busy?'Local model is busy. Try again shortly.':'Local model is offline. Start the laptop bridge or switch to cloud.'):'No inference provider is available.');
+ const ip=await sign(env.SESSION_SECRET,'ip:'+(req.headers.get('CF-Connecting-IP')||'unknown'));
+ async function nextProvider(){
+  while(candidates.length){
+   const p=candidates.shift();
+   try{
+    if(p==='groq'){if(!evaluation){await rate(sql,'groq-ip:'+ip,90,86400);await rate(sql,'groq-session:'+owner,60,86400)}await rate(sql,'groq-global',90,86400)}
+    else if(p==='cloud'){if(!evaluation){await rate(sql,'ip:'+ip,45,86400);await rate(sql,'session:'+owner,40,86400)}await rate(sql,'global',60,86400)}
+    else{await rate(sql,'local-session:'+owner,100,86400);await rate(sql,'local-global',150,86400)}
+    return p;
+   }catch(e){if(e.status!==429)throw e}
+  }
+  return null;
+ }
+ const provider=await nextProvider();if(!provider)fail(429,'Daily inference quota reached. Try again after 00:00 UTC, or connect the local model in Auto mode.');
+ return {provider,local,mode,nextProvider};
 }
 async function fetchConversation(sql,id,owner,admin){if(!UUID.test(id))fail(404,'Conversation not found');const [row]=await sql`SELECT cv.*,c.display_name,v.version,v.persona FROM conversations cv JOIN characters c ON c.id=cv.character_id JOIN persona_versions v ON v.id=cv.pinned_persona_version_id WHERE cv.id=${id} AND cv.owner_id=${owner} AND (NOT cv.private_test OR ${admin})`;if(!row)fail(404,'Conversation not found');return row}
 async function createConversation(sql,owner,characterId,test,admin){if(test&&!admin)fail(403,'Admin access required');const [c]=await sql`SELECT c.*,v.id AS persona_id,v.version,v.persona FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${characterId} AND (c.visibility='published' OR ${test})`;if(!c)fail(404,'Character not available');const id=crypto.randomUUID(),greeting=c.persona.greeting;await sql.transaction([sql`INSERT INTO conversations(id,owner_id,character_id,pinned_persona_version_id,private_test) VALUES(${id},${owner},${c.id},${c.persona_id},${test})`,sql`INSERT INTO messages(conversation_id,role,content) VALUES(${id},'assistant',${greeting})`,sql`INSERT INTO conversation_state(conversation_id) VALUES(${id})`]);return conversation({id,character_id:c.id,display_name:c.display_name,version:c.version,private_test:test,updated_at:new Date()},[{role:'assistant',content:greeting}])}
@@ -83,7 +92,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   const changed=await changePassword(sql,account,b.current,b.password);if(!changed)fail(401,'Current password is incorrect or the account changed.');
   const token=await createSession(sql,changed);return json({account:publicAccount(changed)},200,{'Set-Cookie':sessionCookie(token)});
  }
- if(path==='/status'&&method==='GET'){const local=await localStatus(env),mode=inferenceMode(env,local);return json({database:true,account:publicAccount(account),accountRequired:true,inference:mode==='local'?local.online:!!env.AI||(mode==='auto'&&local.online),admin,model:mode==='local'?local.model:env.QWEN_MODEL||MODEL,providerMode:mode,cloudModel:env.QWEN_MODEL||MODEL,localOnline:local.online,localModel:local.model,...(admin?{localPaired:!!local.paired}: {})});}
+ if(path==='/status'&&method==='GET'){const local=await localStatus(env),mode=inferenceMode(env,local),providers=providerPlan(env,mode,{...local,busy:false});return json({database:true,account:publicAccount(account),accountRequired:true,inference:!!providers.length,admin,model:providerModel(env,providers[0],local),providerMode:mode,primaryProvider:providers[0]||null,...cloudSettings(env),localOnline:local.online,localModel:local.model,...(admin?{localPaired:!!local.paired}: {})});}
  if(path==='/characters'&&method==='GET'){const rows=await sql`SELECT c.*,v.version FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.visibility='published' ORDER BY c.created_at LIMIT 100`;return json({characters:rows.map(publicChar)})}
  if(path==='/admin/login'&&method==='POST'){const ip=await sign(env.SESSION_SECRET,'ip:'+(req.headers.get('CF-Connecting-IP')||'unknown'));await rate(sql,'login:'+ip,5,600);const b=await body(req);if(!env.ADMIN_KEY||typeof b.key!=='string'||b.key.length>500||!await same(b.key,env.ADMIN_KEY))fail(401,'Invalid admin key');return json({ok:true},200,{'Set-Cookie':await adminCookie(env,guest)})}
  if(path==='/admin/logout'&&method==='POST')return json({ok:true},200,{'Set-Cookie':cookie('elsewhere_admin','',0)});
@@ -107,9 +116,14 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   const init={method,headers:{'Content-Type':'application/json'}};
   if(method==='POST')init.body=JSON.stringify(endpoint==='mode'?await body(req):{});
   const result=await bridgeStub(env).fetch('http://local-bridge'+target[1],init);
-  const data=await result.json();return json(endpoint==='status'||endpoint==='mode'||endpoint==='revoke'?{...data,mode:inferenceMode(env,data),cloudModel:env.QWEN_MODEL||MODEL}:data,result.status);
+  const data=await result.json();return json(endpoint==='status'||endpoint==='mode'||endpoint==='revoke'?{...data,mode:inferenceMode(env,data),...cloudSettings(env)}:data,result.status);
  }
- if(path==='/admin/evaluate'&&method==='POST'){const b=await body(req);if(!['A','B','C'].includes(b.variant)||!Array.isArray(b.messages)||b.messages.length>64)fail(400,'Invalid evaluation request');await rate(sql,'eval:'+owner,60,86400);const choice=await chooseProvider(env,sql,owner,req,{evaluation:true});const [row]=await sql`SELECT v.persona FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${str(b.characterId,80)}`;if(!row)fail(404,'Character unavailable');const history=boundedHistory(b.messages.slice(-16)),memory=b.variant==='C'&&b.messages.length>16?compactMemory('',b.messages.slice(0,-16)):'',system=compilePersona(row.persona,{variant:b.variant,input:history.at(-1)?.content||'',memory})+'\nFor this evaluation, reply in one to four concise sentences.';const begin=Date.now();let answer='';for await(const delta of infer(env,[{role:'system',content:system},...history],undefined,{maxTokens:400,provider:choice.provider})){answer+=delta;if(answer.length>16000)break}return json({reply:answer,latencyMs:Date.now()-begin,approximateInputTokens:Math.ceil((system.length+history.reduce((n,m)=>n+m.content.length,0))/4),approximateOutputTokens:Math.ceil(answer.length/4),model:choice.provider==='local'?choice.local.model:env.QWEN_MODEL||MODEL,provider:choice.provider})}
+ if(path==='/admin/groq/test'&&method==='POST'){
+  await rate(sql,'groq-test:'+guest,5,600);const choice=await chooseProvider(env,sql,owner,req,{evaluation:true,groqOnly:true});
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+  try{let answer='';for await(const delta of infer(env,[{role:'user',content:'Reply with only OK.'}],controller.signal,{provider:'groq',maxTokens:32}))answer+=delta;if(!answer.trim())fail(503,'Groq returned no text. Check the model, API key and quota.');return json({ok:true,model:providerModel(env,choice.provider)})}catch{fail(503,'Groq test failed. Check the model, API key and quota.')}finally{clearTimeout(timer)}
+ }
+ if(path==='/admin/evaluate'&&method==='POST'){const b=await body(req);if(!['A','B','C'].includes(b.variant)||!Array.isArray(b.messages)||b.messages.length>64)fail(400,'Invalid evaluation request');await rate(sql,'eval:'+owner,60,86400);const choice=await chooseProvider(env,sql,owner,req,{evaluation:true});const [row]=await sql`SELECT v.persona FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${str(b.characterId,80)}`;if(!row)fail(404,'Character unavailable');const history=boundedHistory(b.messages.slice(-16)),memory=b.variant==='C'&&b.messages.length>16?compactMemory('',b.messages.slice(0,-16)):'',system=compilePersona(row.persona,{variant:b.variant,input:history.at(-1)?.content||'',memory})+'\nFor this evaluation, reply in one to four concise sentences.';const begin=Date.now();let answer='',actual=choice.provider;for await(const event of inferWithFallback(env,[{role:'system',content:system},...history],undefined,choice,{maxTokens:400})){if(event.provider)actual=event.provider;else answer+=event.delta;if(answer.length>16000)break}return json({reply:answer,latencyMs:Date.now()-begin,approximateInputTokens:Math.ceil((system.length+history.reduce((n,m)=>n+m.content.length,0))/4),approximateOutputTokens:Math.ceil(answer.length/4),model:providerModel(env,actual,choice.local),provider:actual})}
  if(path==='/admin/characters'&&method==='GET'){const rows=await sql`SELECT c.*,v.version,v.persona FROM characters c LEFT JOIN persona_versions v ON v.id=c.active_persona_version_id ORDER BY c.created_at LIMIT 100`;return json({characters:rows.map(adminChar)})}
  let a=path.match(/^\/admin\/characters\/([^/]+)(\/versions)?$/);if(a&&a[2]&&method==='GET'){let rows=await sql`SELECT version,persona,created_at,provenance FROM persona_versions WHERE character_id=${a[1]} ORDER BY version LIMIT 80`;return json({versions:rows})}if(a&&!a[2]&&method==='PUT'){const c=await body(req);return json({character:await saveCharacter(sql,a[1],c)})}
  if((path==='/conversations'||path==='/admin/test-chat')&&method==='POST'){await rate(sql,'create:'+owner,50,86400);const b=await body(req);return json({conversation:path==='/admin/test-chat'&&b.character?await createPrivateTest(sql,owner,b.character):await createConversation(sql,owner,str(b.characterId,80),path==='/admin/test-chat',admin)},201)}
@@ -119,7 +133,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   if(!match[2]&&method==='GET'){const msgs=await sql`SELECT role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=${id} ORDER BY id DESC LIMIT 300) m ORDER BY id`;return json({conversation:conversation(row,msgs)})}
   if(!match[2]&&method==='DELETE'){await sql`DELETE FROM conversations WHERE id=${id} AND owner_id=${owner}`;return json({ok:true})}
   if(match[2]&&method==='POST'){
-   if(!env.AI&&!env.LOCAL_BRIDGE)fail(503,'Inference is not configured');const b=await body(req),content=typeof b.content==='string'?b.content.trim():'';if(!content||content.length>5000||!UUID.test(b.requestId||''))fail(400,'Invalid message or request ID');const requestId=b.requestId;
+   if(!env.AI&&!env.GROQ_API_KEY&&!env.LOCAL_BRIDGE)fail(503,'Inference is not configured');const b=await body(req),content=typeof b.content==='string'?b.content.trim():'';if(!content||content.length>5000||!UUID.test(b.requestId||''))fail(400,'Invalid message or request ID');const requestId=b.requestId;
    const prior=await sql`SELECT role,content FROM messages WHERE conversation_id=${id} AND request_id=${requestId}`;const priorReply=prior.find(x=>x.role==='assistant');if(priorReply)return streamingResponse(async send=>{await send({delta:priorReply.content});await send({done:true})},ctx);
    const choice=await chooseProvider(env,sql,owner,req);
    const locked=await sql`UPDATE conversations SET generation_started_at=now() WHERE id=${id} AND (generation_started_at IS NULL OR generation_started_at<now()-interval '3 minutes') RETURNING id`;if(!locked.length)fail(409,'Another reply is already generating');
@@ -132,10 +146,8 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
     const last=Number(state?.scene_state?.last_compacted||0),newOld=old.filter(x=>Number(x.id)>last);
     if(newOld.length>=4){memory=compactMemory(memory,newOld);await sql`UPDATE conversation_state SET memory_summary=${memory},scene_state=${JSON.stringify({last_compacted:Number(newOld.at(-1).id)})}::jsonb,updated_at=now() WHERE conversation_id=${id}`;}
     const system=compilePersona(row.persona,{input:content,memory});const messages=[{role:'system',content:system},...boundedHistory(current)];
-    return streamingResponse(async send=>{let answer='';let provider=choice.provider;const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),190000);try{
-      async function generate(which){await send({provider:which,model:which==='local'?choice.local.model:env.QWEN_MODEL||MODEL});for await(const delta of infer(env,messages,abort.signal,{provider:which})){if(answer.length+delta.length>16000)break;answer+=delta;await send({delta})}}
-      try{await generate(provider);if(!answer)throw Error('Empty reply')}
-      catch(error){if(provider==='cloud'&&!answer&&!abort.signal.aborted&&choice.mode==='auto'&&choice.local.online&&!choice.local.busy){provider=await choice.chargeLocal();await generate(provider)}else throw error}
+    return streamingResponse(async send=>{let answer='';const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),190000);try{
+      for await(const event of inferWithFallback(env,messages,abort.signal,choice)){if(event.provider){await send(event);continue}if(answer.length+event.delta.length>16000)break;answer+=event.delta;await send(event)}
       if(!answer)throw Error('Empty reply');await sql`INSERT INTO messages(conversation_id,role,content,request_id) VALUES(${id},'assistant',${answer},${requestId}) ON CONFLICT (conversation_id,request_id,role) DO NOTHING`;await send({done:true})}finally{clearTimeout(timer);await release()}},ctx);
    }catch(e){await release();throw e}
   }

@@ -78,7 +78,7 @@ async function send(v){
    if(!res.ok){const j=await res.json().catch(()=>({}));throw Error(j.error||'Generation failed.')}
    if(!res.body)throw Error('Empty response stream.');
    const reader=res.body.getReader(),dec=new TextDecoder();let buf='';
-   const consume=line=>{if(!line.startsWith('data:'))return;const data=line.slice(5).trim();if(!data||data==='[DONE]')return;const d=JSON.parse(data);if(d.provider){s.providerLabel=(d.provider==='local'?'Local AI':'Cloud AI')+(d.model?' · '+d.model:'');const label=document.querySelector('.chat-id p');if(label&&route().id===s.id)label.textContent=(c.universe||'Roleplay')+' · '+s.providerLabel}if(d.error)streamError=d.error;if(typeof d.delta==='string')writer.append(d.delta);if(d.done)doneEvent=true;};
+   const consume=line=>{if(!line.startsWith('data:'))return;const data=line.slice(5).trim();if(!data||data==='[DONE]')return;const d=JSON.parse(data);if(d.provider){s.providerLabel=({local:'Local AI',groq:'Groq',cloud:'Cloudflare AI'}[d.provider]||'AI')+(d.model?' · '+d.model:'');const label=document.querySelector('.chat-id p');if(label&&route().id===s.id)label.textContent=(c.universe||'Roleplay')+' · '+s.providerLabel}if(d.error)streamError=d.error;if(typeof d.delta==='string')writer.append(d.delta);if(d.done)doneEvent=true;};
    try{while(true){const chunk=await reader.read();if(chunk.done)break;buf+=dec.decode(chunk.value,{stream:true});const lines=buf.split('\n');buf=lines.pop();for(const line of lines)consume(line);if(streamError)break}buf+=dec.decode();if(buf.trim())consume(buf)}finally{try{await reader.cancel()}catch{}reader.releaseLock()}
    if(streamError)throw Error(streamError);
    if(!doneEvent&&!signal.aborted)throw Error('Reply interrupted. Try again.');
