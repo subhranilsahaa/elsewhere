@@ -173,3 +173,15 @@ html.chat-view,html.chat-view body,html.chat-view #app{height:100%;min-height:0;
 .persona-feedback{padding:10px 12px;margin:0 0 8px;border:1px solid var(--line);background:var(--surface);border-radius:12px;color:var(--text);font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
 #persona-form .errors{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:520px){.persona-tools .btn{flex:1 1 130px;min-width:0}}
+
+/* Custom character avatar: keep original presets and crop uploaded images. */
+.avatar.custom-avatar{overflow:hidden;position:relative}
+.avatar-image{width:100%;height:100%;display:block;object-fit:cover}
+.portrait.custom-portrait:before,.portrait.custom-portrait:after{display:none}
+.portrait-image{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center}
+.avatar-editor-row{display:flex;align-items:flex-start;gap:16px;min-width:0}
+#avatar-preview .avatar{height:96px;width:96px;border-radius:20px;font-size:34px}
+.avatar-controls{flex:1;min-width:0;display:grid;gap:8px}
+.avatar-upload-label{margin-top:4px}
+#avatar-upload{width:100%;max-width:100%}
+@media(max-width:520px){.avatar-editor-row{gap:12px}#avatar-preview .avatar{height:70px;width:70px;border-radius:16px;font-size:26px}}

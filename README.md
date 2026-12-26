@@ -58,3 +58,6 @@ Additional provider configuration:
 * OpenRouter: create a key at https://openrouter.ai/settings/keys and add as encrypted Worker secret `OPENROUTER_API_KEY`. The selectable free model IDs use zero-price, non-training and ZDR routing constraints. If a free endpoint cannot satisfy those constraints, the experiment fails rather than enabling training or paying. No existing chat is ever automatically routed to OpenRouter.
 
 These providers remain disabled until their corresponding key is set. Never expose keys in frontend code. Provider availability, datasets, limits and terms may change. No additional billing or logging configuration was enabled.
+
+### Custom character avatars
+Admin Studio supports JPG, PNG, and WebP uploads up to 12 MB from a device. The browser crops the image to a square, removes source metadata by rasterizing it, and encodes a validated JPEG (up to 384 × 384 pixels, 32 KB) before saving. The current avatar is stored in the existing character record; the save/publish controls apply changes, and selecting Default removes the custom image. No database migration, external image host, or storage subscription is required. Uploaded avatars for published characters are public character metadata; do not upload private or sensitive photos. Draft avatars remain admin-only.
