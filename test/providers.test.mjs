@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GROQ_MODEL,MODEL,groqFailure} from '../src/inference.js';
+import {infer,inferWithFallback,providerPlan,providerModel,cloudSettings,GROQ_MODEL,MODEL,groqFailure,groqTransport} from '../src/inference.js';
 const env={GROQ_API_KEY:'mock-test-key',AI:{run:async()=>({response:'CF fallback'})}};
 const msg=[{role:'user',content:'Hello'}];
 const collect=async(iter)=>{const out=[];for await(const event of iter)out.push(event);return out};
@@ -54,4 +54,17 @@ test('diagnostics classify provider errors without revealing upstream message or
  assert.match(groqFailure(400,{error:{message:'invalid reasoning_effort'}}),/reasoning setting/);
  assert.match(groqFailure(429,{}),/quota/);
  assert.ok(!groqFailure(400,{error:{message:'private token secret'}}).includes('secret'));
+});
+
+test('optional gateway uses both credentials only on the validated Cloudflare provider endpoint, without logging or cache',()=>{
+ const url='https://gateway.ai.cloudflare.com/v1/'+'a'.repeat(32)+'/elsewhere-groq/groq/chat/completions';
+ const r=groqTransport({...env,GROQ_GATEWAY_URL:url,GROQ_GATEWAY_TOKEN:'mock-gateway-token'});
+ assert.equal(r.url,url);
+ assert.equal(r.headers.Authorization,'Bearer mock-test-key');
+ assert.equal(r.headers['cf-aig-authorization'],'Bearer mock-gateway-token');
+ assert.equal(r.headers['cf-aig-collect-log'],'false');
+ assert.equal(r.headers['cf-aig-collect-log-payload'],'false');
+ assert.equal(r.headers['cf-aig-skip-cache'],'true');
+ assert.throws(()=>groqTransport({...env,GROQ_GATEWAY_URL:'https://evil.invalid/',GROQ_GATEWAY_TOKEN:'mock-gateway-token'}));
+ assert.throws(()=>groqTransport({...env,GROQ_GATEWAY_URL:url}));
 });

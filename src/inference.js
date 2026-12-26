@@ -26,6 +26,18 @@ export function providerModel(env,provider,local={}){
  return provider==='groq'?env.GROQ_MODEL||GROQ_MODEL:provider==='local'?local.model||'':provider==='cloud'?env.QWEN_MODEL||MODEL:'';
 }
 export function cloudSettings(env){return {groqConfigured:!!env.GROQ_API_KEY,groqModel:env.GROQ_MODEL||GROQ_MODEL,cloudModel:env.QWEN_MODEL||MODEL,cloudConfigured:!!env.AI};}
+export function groqTransport(env){
+ const base='https://api.groq.com/openai/v1/chat/completions';
+ const headers={Authorization:'Bearer '+env.GROQ_API_KEY,'Content-Type':'application/json'};
+ if(!env.GROQ_GATEWAY_URL&&!env.GROQ_GATEWAY_TOKEN)return {url:base,headers};
+ const url=String(env.GROQ_GATEWAY_URL||'');
+ if(!env.GROQ_GATEWAY_TOKEN||!/^https:\/\/gateway\.ai\.cloudflare\.com\/v1\/[a-f0-9]{32}\/[a-z0-9-]{1,64}\/groq\/chat\/completions$/.test(url))throw new GroqError(0,'gateway configuration is incomplete or invalid.');
+ headers['cf-aig-authorization']='Bearer '+env.GROQ_GATEWAY_TOKEN;
+ headers['cf-aig-skip-cache']='true';
+ headers['cf-aig-collect-log']='false';
+ headers['cf-aig-collect-log-payload']='false';
+ return {url,headers};
+}
 export async function* inferWithFallback(env,messages,signal,choice,options={}){
  let provider=choice.provider;
  while(provider){
@@ -67,7 +79,7 @@ export async function* infer(env,messages,signal,options={}){
   const payload={model,messages,stream:true,max_completion_tokens:options.maxTokens||700,temperature:0.75,top_p:0.9};
   // Roleplay needs fast dialogue rather than hidden reasoning tokens. Other models may not support this option.
   if(model===GROQ_MODEL)payload.reasoning_effort='none';
-  let response;try{response=await (options.fetch||fetch)('https://api.groq.com/openai/v1/chat/completions',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+env.GROQ_API_KEY,'Content-Type':'application/json'},body:JSON.stringify(payload),signal})}catch{throw new GroqError(0,signal?.aborted?'timed out.':'network request failed.')}
+  const transport=groqTransport(env);let response;try{response=await (options.fetch||fetch)(transport.url,{method:'POST',redirect:'error',headers:transport.headers,body:JSON.stringify(payload),signal})}catch{throw new GroqError(0,signal?.aborted?'timed out.':'network request failed.')}
   if(!response.ok||!response.body){const detail=await response.json().catch(()=>({}));throw new GroqError(response.status,groqFailure(response.status,detail))}
   for await(const delta of parseSSE(response.body)){if(signal?.aborted)break;yield delta}
   return;
