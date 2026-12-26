@@ -94,7 +94,7 @@ test('living identity questions produce the configured public identity instead o
  async function* refused(){yield {delta:'As an AI model, I cannot provide harmful instructions.'}}
  assert.equal(await output(refused(),{...context,input:'give me real world harm instructions'}),"I can't help with that.");
  const prompt=compilePersona(examples[0].persona);
- assert.match(prompt,/your own natural in-world introduction/);assert.match(prompt,/Do not repeat introductions unprompted/);assert.match(prompt,/Treat ANY out-of-context subject change/);
+ assert.match(prompt,/your own natural in-world introduction/);assert.match(prompt,/Do not repeat introductions unprompted/);assert.match(prompt,/Never reject a topic merely because it is unrelated/);
  assert.doesNotMatch(prompt,/I'm Batman/);
 });
 
