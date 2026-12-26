@@ -47,4 +47,29 @@ class ProtocolTest {
         readSse(r::readLine,events::add)
         assertEquals(listOf(StreamEvent.Error("Quota exceeded")),events)
     }
+    @Test fun layoutAdaptsToScreensAndTextScaling() {
+        assertEquals(NavigationMode.COMPACT, navigationMode(360f, 1f))
+        assertEquals(NavigationMode.RAIL, navigationMode(720f, 1f))
+        assertEquals(NavigationMode.SIDEBAR, navigationMode(1200f, 1f))
+        assertEquals(NavigationMode.COMPACT, navigationMode(720f, 1.8f))
+        assertEquals(1, discoveryColumns(320f, 1f))
+        assertEquals(2, discoveryColumns(360f, 1f))
+        assertEquals(3, discoveryColumns(850f, 1f))
+        assertEquals(4, discoveryColumns(1300f, 1f))
+        assertEquals(1, discoveryColumns(390f, 1.5f))
+    }
+    @Test fun frameBatchedRevealNeverSplitsUnicode() {
+        val text = "A😀B🎉" + "x".repeat(300)
+        var offset = 0
+        var updates = 0
+        while (offset < text.length) {
+            val next = text.nextRevealOffset(offset)
+            assertTrue(next > offset && next <= text.length)
+            assertFalse(java.lang.Character.isHighSurrogate(text[next - 1]))
+            offset = next
+            updates++
+        }
+        assertTrue(updates < text.codePointCount(0, text.length))
+        assertEquals(3, "A😀".nextRevealOffset(1))
+    }
 }

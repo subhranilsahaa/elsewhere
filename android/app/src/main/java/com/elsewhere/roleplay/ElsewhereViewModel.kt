@@ -1,6 +1,7 @@
 package com.elsewhere.roleplay
 
 import android.app.Application
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -22,7 +23,7 @@ data class UiState(
     val page: Page = Page.DISCOVER, val chat: Conversation? = null, val edit: Character? = null,
     val error: String? = null
 )
-data class Generation(val active: Boolean = false, val text: String = "", val label: String = "")
+@Immutable data class Generation(val active: Boolean = false, val text: String = "", val label: String = "")
 
 class ElsewhereViewModel(application: Application): AndroidViewModel(application) {
     val api = ElsewhereApi(application)
@@ -84,6 +85,7 @@ class ElsewhereViewModel(application: Application): AndroidViewModel(application
         updateStatus()
     }
     fun navigate(page: Page) {
+        if (page == _state.value.page) return
         if (_generation.value.active && page != Page.CHAT) { error("Wait for the reply to finish or stop it."); return }
         if (page in listOf(Page.STUDIO,Page.ACCOUNTS,Page.ADMIN_HISTORY,Page.CHARACTER,Page.PROVIDERS) && _state.value.status?.admin != true) return
         change { it.copy(page = page, error = null) }
@@ -142,16 +144,17 @@ class ElsewhereViewModel(application: Application): AndroidViewModel(application
                         catch (e: Exception) { streamError = e.message ?: "Connection interrupted." }
                         finally { streamEnded = true }
                     }
-                    // A dedicated state stream updates only the visible assistant bubble, not the whole chat.
+                    // Batch visible code points at a bounded cadence instead of publishing up to 200
+                    // snapshots per second. Only the active assistant bubble observes the text.
                     while (!streamEnded || visible < accumulated.length) {
-                        val available = accumulated.toString()
-                        if (visible < available.length) {
-                            visible = available.nextCodePointOffset(visible)
+                        if (visible < accumulated.length) {
+                            val available = accumulated.toString()
+                            visible = available.nextRevealOffset(visible)
                             _generation.value = Generation(true, available.substring(0, visible), label)
-                            delay(if (available.length - visible > 160) 5 else 13)
+                            delay(16)
                         } else {
                             if (_generation.value.label != label) _generation.value = _generation.value.copy(label = label)
-                            delay(16)
+                            delay(25)
                         }
                     }
                 }

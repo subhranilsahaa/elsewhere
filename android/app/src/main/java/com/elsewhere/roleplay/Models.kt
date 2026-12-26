@@ -1,9 +1,10 @@
 package com.elsewhere.roleplay
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Character(
+@Immutable data class Character(
     val id: String, val name: String, val universe: String, val tag: String,
     val description: String, val avatar: String, val visibility: String, val version: Int,
     val slug: String = id, val personaJson: String? = null
@@ -20,7 +21,7 @@ data class Character(
             o.optString("slug", o.optString("id")), o.optJSONObject("persona")?.toString(2))
     }
 }
-data class Message(val role: String, val content: String)
+@Immutable data class Message(val role: String, val content: String)
 data class Conversation(
     val id: String, val characterId: String, val name: String, val personaVersion: Int,
     val test: Boolean, val updated: Long, val messages: List<Message>
@@ -33,8 +34,8 @@ data class Conversation(
         )
     }
 }
-data class Account(val username: String, val mustChange: Boolean)
-data class Status(
+@Immutable data class Account(val username: String, val mustChange: Boolean)
+@Immutable data class Status(
     val account: Account?, val admin: Boolean, val inference: Boolean, val model: String,
     val providerMode: String, val gemini: String, val geminiLite: String, val groq: String,
     val qwen: String, val cloud: String, val localOnline: Boolean
@@ -95,4 +96,19 @@ fun String.nextCodePointOffset(start: Int): Int =
     if (start >= length) length else start + CharacterCodePoints.count(codePointAt(start))
 private object CharacterCodePoints {
     fun count(codePoint: Int) = java.lang.Character.charCount(codePoint)
+}
+
+// Adaptive batch size keeps the typewriter responsive without producing a state change per code point.
+// Advance by Unicode code points, never through a surrogate pair.
+fun String.nextRevealOffset(start: Int): Int {
+    val remaining = length - start
+    val count = when {
+        remaining > 240 -> 10
+        remaining > 100 -> 5
+        remaining > 36 -> 3
+        else -> 1
+    }
+    var offset = start.coerceIn(0, length)
+    repeat(count) { if (offset < length) offset = nextCodePointOffset(offset) }
+    return offset
 }

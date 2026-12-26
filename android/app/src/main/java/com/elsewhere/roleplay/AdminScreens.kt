@@ -6,6 +6,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,32 +32,34 @@ import org.json.JSONObject
 
 @Composable fun StudioScreen(state: UiState,vm:ElsewhereViewModel,menu:()->Unit,wide:Boolean){
     Column(Modifier.fillMaxSize()){
-        PageHeader("Studio",menu,wide){Text("Authenticated",color=Muted,fontSize=12.sp)}
-        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-            item {
-                Text("Admin studio",fontSize=27.sp,fontWeight=FontWeight.Bold)
-                Text("Create, validate, publish and version persona packages.",color=Muted,fontSize=13.sp)
-            }
-            item {
-                PanelCard(Modifier.fillMaxWidth()){
-                    Text("Inference providers",fontSize=18.sp,fontWeight=FontWeight.SemiBold)
-                    Text("${state.status?.gemini} → Flash-Lite → GPT → Qwen → Cloudflare",color=Muted,fontSize=13.sp)
-                    Ghost("Manage providers & local pairing",{vm.navigate(Page.PROVIDERS)},Modifier.fillMaxWidth())
+        PageHeader("Studio",menu,wide){Primary("+ Character",vm::createCharacter,enabled=!state.busy)}
+        LazyVerticalGrid(columns=GridCells.Adaptive(260.dp),modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(12.dp),
+            horizontalArrangement=Arrangement.spacedBy(9.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
+            item(key="adminHeader",span={GridItemSpan(maxLineSpan)}) {
+                Column(verticalArrangement=Arrangement.spacedBy(7.dp)){
+                    Text("Admin studio",fontSize=25.sp,fontWeight=FontWeight.SemiBold)
+                    Text("Manage characters, providers and account access.",color=Muted,fontSize=13.sp)
+                    PanelCard(Modifier.fillMaxWidth()){
+                        Text("Inference providers",fontSize=16.sp,fontWeight=FontWeight.SemiBold)
+                        Text("${state.status?.gemini.orEmpty()} → Flash-Lite → GPT → Qwen → Cloudflare",color=Muted,fontSize=12.sp)
+                        Ghost("Manage providers & laptop",{vm.navigate(Page.PROVIDERS)})
+                    }
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                        Ghost("User conversations",{vm.navigate(Page.ADMIN_HISTORY)},Modifier.weight(1f))
+                        Ghost("User accounts",{vm.navigate(Page.ACCOUNTS)},Modifier.weight(1f))
+                    }
+                    Text("Characters",fontWeight=FontWeight.SemiBold,fontSize=18.sp,modifier=Modifier.padding(top=6.dp))
                 }
-                Spacer(Modifier.height(12.dp))
-                Primary("＋ New character",vm::createCharacter,Modifier.fillMaxWidth(),!state.busy)
-                Row(Modifier.fillMaxWidth().padding(top=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    Ghost("User conversations",{vm.navigate(Page.ADMIN_HISTORY)},Modifier.weight(1f))
-                    Ghost("User accounts",{vm.navigate(Page.ACCOUNTS)},Modifier.weight(1f))
-                }
             }
-            item {Text("Characters",fontWeight=FontWeight.SemiBold,fontSize=19.sp)}
-            items(state.characters,key={it.id}){c->
+            items(state.characters,key={it.id},contentType={"admin-character"}){c->
                 PanelCard(Modifier.fillMaxWidth().clickable{vm.editCharacter(c)}){
-                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                        Avatar(c,c.name,Modifier.size(54.dp))
-                        Column(Modifier.weight(1f)){Text(c.name,fontWeight=FontWeight.SemiBold);Text("${c.visibility} · v${c.version}",color=Muted,fontSize=12.sp)}
-                        Text("›",color=Muted,fontSize=22.sp)
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                        Avatar(c,c.name,Modifier.size(45.dp),10.dp)
+                        Column(Modifier.weight(1f)){
+                            Text(c.name.ifBlank{"Untitled"},fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text("${c.visibility} · v${c.version}",color=Muted,fontSize=12.sp)
+                        }
+                        Text("›",color=Muted,fontSize=20.sp)
                     }
                 }
             }
@@ -98,8 +107,8 @@ import org.json.JSONObject
         persona=p.toString(2);validation="JSON is valid. The server validates the full schema on save.";true
     }catch(e:Exception){validation=e.message?:"Invalid JSON.";false}
     Column(Modifier.fillMaxSize()){
-        PageHeader("Studio",menu,wide){Ghost("‹ Characters",{vm.navigate(Page.STUDIO)})}
-        LazyColumn(Modifier.fillMaxSize().imePadding(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        PageHeader("Edit character",menu,wide){IconControl(Icons.Default.ArrowBack,"Return to characters",{vm.navigate(Page.STUDIO)})}
+        LazyColumn(Modifier.fillMaxSize().imePadding(),contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
             item{
                 PanelCard(Modifier.fillMaxWidth()){
                     Text(name.ifBlank{"New character"},fontSize=25.sp,fontWeight=FontWeight.Bold)
@@ -131,14 +140,20 @@ import org.json.JSONObject
                     },Modifier.fillMaxWidth())
                     Field("",persona,{persona=it.take(160000)},lines=10,maxLines=18)
                     if(validation.isNotBlank())Text(validation,color=Muted,fontSize=12.sp)
-                    Primary("Save new version",{if(validate())vm.saveCharacter(draft(),original.visibility=="published")},Modifier.fillMaxWidth(),!state.busy&&!avatarBusy)
-                    Primary(if(original.visibility=="published")"Unpublish" else "Publish character",
-                        {if(validate())vm.saveCharacter(draft(),original.visibility!="published")},Modifier.fillMaxWidth(),!state.busy&&!avatarBusy)
-                    Ghost("Preview",{preview=true},Modifier.fillMaxWidth())
-                    Ghost("Test chat",{if(validate())vm.testChat(draft())},Modifier.fillMaxWidth(),!state.busy&&!avatarBusy)
+                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        Primary("Save version",{if(validate())vm.saveCharacter(draft(),original.visibility=="published")},Modifier.weight(1f),!state.busy&&!avatarBusy)
+                        Ghost(if(original.visibility=="published")"Unpublish" else "Publish",
+                            {if(validate())vm.saveCharacter(draft(),original.visibility!="published")},Modifier.weight(1f),!state.busy&&!avatarBusy)
+                    }
+                    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        Ghost("Preview",{preview=true},Modifier.weight(1f))
+                        Ghost("Test chat",{if(validate())vm.testChat(draft())},Modifier.weight(1f),!state.busy&&!avatarBusy)
+                    }
                     if(original.version>0){
-                        Ghost("Version history",{vm.runAction{versions=vm.api.json("/admin/characters/${original.id}/versions").objects("versions")}},Modifier.fillMaxWidth())
-                        Ghost("Evaluation lab",{evaluate=true},Modifier.fillMaxWidth())
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            Ghost("Versions",{vm.runAction{versions=vm.api.json("/admin/characters/${original.id}/versions").objects("versions")}},Modifier.weight(1f))
+                            Ghost("Evaluation lab",{evaluate=true},Modifier.weight(1f))
+                        }
                     }
                 }
             }
@@ -210,8 +225,8 @@ import org.json.JSONObject
     }
     fun perform(action:String,body:JSONObject) {vm.runAction{vm.api.json("/admin/accounts/$action","POST",body);refresh++}}
     Column(Modifier.fillMaxSize()){
-        PageHeader("User accounts",menu,wide){Ghost("Refresh",{refresh++})}
-        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        PageHeader("User accounts",menu,wide){IconControl(Icons.Default.Refresh,"Refresh accounts",{refresh++},enabled=!loading)}
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
             item {
                 Text("User accounts",fontSize=26.sp,fontWeight=FontWeight.Bold)
                 Text("Manage access and reset passwords. Existing passwords cannot be viewed.",color=Muted,fontSize=13.sp)
@@ -287,8 +302,8 @@ private data class HistoryNode(val path:String,val title:String,val level:Int)
     }
     LaunchedEffect(node){load(false)}
     Column(Modifier.fillMaxSize()){
-        PageHeader("User conversations",menu,wide){if(nodes.size>1)Ghost("‹ Back",{nodes=nodes.dropLast(1)})}
-        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        PageHeader("User conversations",menu,wide){if(nodes.size>1)IconControl(Icons.Default.ArrowBack,"Previous history level",{nodes=nodes.dropLast(1)})}
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
             item{
                 Text(node.title,fontWeight=FontWeight.Bold,fontSize=25.sp)
                 Text(if(node.level==3)"Read-only transcript" else "Read-only account history",color=Muted,fontSize=12.sp)
@@ -341,8 +356,8 @@ private data class HistoryNode(val path:String,val title:String,val level:Int)
     val mode=local?.optString("mode")?:state.status?.providerMode?:"auto"
     val labels=linkedMapOf("cloud" to "Cloud only","auto" to "Auto — cloud chain, then laptop","local" to "Local only")
     Column(Modifier.fillMaxSize()){
-        PageHeader("Inference providers",menu,wide){Ghost("Refresh",{scope.launch{refresh()}},enabled=!refreshing)}
-        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        PageHeader("Inference providers",menu,wide){IconControl(Icons.Default.Refresh,"Refresh providers",{scope.launch{refresh()}},enabled=!refreshing)}
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
             item{PanelCard(Modifier.fillMaxWidth()){
                 Text("Inference mode",fontSize=20.sp,fontWeight=FontWeight.Bold)
                 Selector("",labels[mode]?:mode,labels.values.toList()){choice->vm.runAction{

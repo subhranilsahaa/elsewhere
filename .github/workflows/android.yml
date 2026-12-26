@@ -31,15 +31,15 @@ jobs:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - name: Run unit tests, lint and assemble APK
         working-directory: android
-        run: gradle --no-daemon testDebugUnitTest lintDebug assembleDebug
+        run: gradle --no-daemon testDebugUnitTest lintPreview assemblePreview
       - name: Verify APK signature
         run: |
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose android/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose android/app/build/outputs/apk/preview/app-preview.apk
       - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
-          name: elsewhere-android-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: elsewhere-android-preview
+          path: android/app/build/outputs/apk/preview/app-preview.apk
           retention-days: 14
           if-no-files-found: error
       - name: Publish verified preview APK
@@ -49,14 +49,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/Elsewhere-Android-1.0.0-preview.apk
-          (cd dist && sha256sum Elsewhere-Android-1.0.0-preview.apk > SHA256SUMS.txt)
-          tag="v1.0.0-android-preview.${GITHUB_RUN_NUMBER}"
-          notes="Native Kotlin/Compose Android 8.0+ preview. Unit tests and lint passed and APK signature verified. Debug-signed for private sideloading; not a production signing key. Future builds may require reinstalling. Uses the existing Elsewhere server. Device smoke testing is recommended."
+          cp android/app/build/outputs/apk/preview/app-preview.apk dist/Elsewhere-Android-1.1.0-preview.apk
+          (cd dist && sha256sum Elsewhere-Android-1.1.0-preview.apk > SHA256SUMS.txt)
+          tag="v1.1.0-android-preview.${GITHUB_RUN_NUMBER}"
+          notes="Native Kotlin/Compose Android 8.0+ adaptive UI preview. Unit tests and lint passed and APK signature verified. R8-optimized, resource-shrunk, non-debuggable build. Debug-signed for private sideloading; not a production signing key. Future builds may require reinstalling. Uses the existing Elsewhere server. Device smoke testing is recommended."
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/Elsewhere-Android-1.0.0-preview.apk dist/SHA256SUMS.txt --clobber
+            gh release upload "$tag" dist/Elsewhere-Android-1.1.0-preview.apk dist/SHA256SUMS.txt --clobber
           else
-            gh release create "$tag" dist/Elsewhere-Android-1.0.0-preview.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Elsewhere Android 1.0.0 Preview (${GITHUB_RUN_NUMBER})" --notes "$notes" --prerelease
+            gh release create "$tag" dist/Elsewhere-Android-1.1.0-preview.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Elsewhere Android 1.1.0 Preview (${GITHUB_RUN_NUMBER})" --notes "$notes" --prerelease
           fi
       - name: Upload test reports
         if: always()
