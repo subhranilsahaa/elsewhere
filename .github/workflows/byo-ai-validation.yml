@@ -1,0 +1,49 @@
+name: Validate personal AI
+on:
+  push:
+    branches: [byo-ai-google]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: elsewhere_test
+          POSTGRES_PASSWORD: test_database_only
+          POSTGRES_DB: elsewhere_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U elsewhere_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test dependencies
+        run: npm install --no-audit --no-fund
+      - name: Validate unit tests
+        run: npm test
+      - name: Apply migrations to disposable database
+        env:
+          PGPASSWORD: test_database_only
+        run: |
+          for file in migrations/*.sql; do
+            psql -h localhost -U elsewhere_test -d elsewhere_test -v ON_ERROR_STOP=1 -f "$file"
+          done
+          psql -h localhost -U elsewhere_test -d elsewhere_test -v ON_ERROR_STOP=1 -f test/personal-schema.sql
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Verify personal and legacy web UI
+        run: |
+          node test/personal-ui.mjs
+          npm run test:ui
+          npm run test:history-ui
