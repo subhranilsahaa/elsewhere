@@ -229,3 +229,27 @@ html.chat-view,html.chat-view body,html.chat-view #app{height:100%;min-height:0;
 .personal-page .form-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:14px 0}
 .personal-page [hidden]{display:none!important}
 .account-title{overflow:hidden;text-overflow:ellipsis}
+
+/* A small, responsive support conversation, independent of roleplay chat. */
+.login-help{width:100%;margin-top:14px}
+.help-shell{display:flex;flex-direction:column;gap:12px;min-width:0}
+.help-note{font-size:12px;color:var(--muted,#a0a0a0);line-height:1.5;margin:0}
+.help-quick{display:flex;gap:6px;flex-wrap:wrap}
+.help-quick .btn{white-space:normal;font-size:12px}
+.help-log{height:clamp(150px,32dvh,330px);overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:13px;padding:12px;border:1px solid #303030;background:#101010;border-radius:15px}
+.help-message{max-width:91%;min-width:0;align-self:flex-start}
+.help-message.user{align-self:flex-end}
+.help-label{display:block;color:#a0a0a0;font-size:11px;margin-bottom:4px}
+.help-message.user .help-label{text-align:right}
+.help-bubble{white-space:pre-wrap;overflow-wrap:anywhere;background:#191919;border:1px solid #303030;border-radius:4px 14px 14px 14px;padding:11px 13px;line-height:1.6;font-size:14px;margin:0}
+.help-message.user .help-bubble{background:#272727;border-radius:14px 4px 14px 14px}
+.help-form{display:flex;align-items:flex-end;gap:8px;min-width:0}
+.help-form textarea{min-width:0;flex:1;resize:vertical;max-height:120px;font-size:16px;padding:10px 12px;border:1px solid #303030;border-radius:12px;background:#121212;color:#eee}
+.help-form .btn{flex-shrink:0}
+.help-guide{display:flex;flex-direction:column;gap:7px;color:#a0a0a0;font-size:12px;line-height:1.6}
+.help-guide a{text-decoration:underline;color:#eee}
+.help-guide summary{cursor:pointer}
+.help-guide ol{margin:8px 0;padding-left:18px}
+@media(max-width:560px){.help-log{height:clamp(120px,29dvh,290px)}.help-message{max-width:96%}.help-form textarea{font-size:16px}}
+.modal .help-bubble{margin:0;color:#f1f1f1}
+.modal .help-note{margin:0}

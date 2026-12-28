@@ -12,6 +12,7 @@ try{
   const path=new URL(route.request().url()).pathname,method=route.request().method(),b=route.request().postDataJSON?.()||{};
   let result;
   if(path==='/api/status')result={database:true,googleConfigured:true,accountRequired:true,account:user,inference:!!connections.length,admin:false};
+  else if(path==='/api/help'&&method==='POST'){assert.ok(b.messages.every(m=>['user','assistant'].includes(m.role)));assert.ok(b.messages.at(-1).content.includes('AI provider'));result={reply:'Open My AI and authorize OpenRouter.'};}
   else if(path==='/api/characters')result={characters:characters.map(({persona,...c})=>c)};
   else if(path==='/api/conversations'&&method==='GET')result={conversations:[]};
   else if(path==='/api/conversations'&&method==='POST'){created=b.characterId;result={conversation:{id:'new-chat',characterId:created,name:characters[0].name,updated:Date.now(),messages:[{role:'assistant',content:characters[0].persona.greeting}]}}}
@@ -29,8 +30,17 @@ try{
  await page.goto('http://127.0.0.1:4177/');
  await page.getByRole('link',{name:'Continue with Google'}).waitFor();
  assert.equal(await page.getByRole('link',{name:'Continue with Google'}).getAttribute('href'),'/api/auth/google/start');
+ await page.getByRole('button',{name:'Need help setting up?'}).click();
+ await page.getByRole('dialog',{name:'Elsewhere Help'}).waitFor();
+ await page.getByRole('button',{name:'Connect AI',exact:true}).click();
+ await page.getByText('Open My AI and authorize OpenRouter.',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Close',exact:true}).click();
+ assert.equal(await page.getByRole('link',{name:'Copyright',exact:true}).getAttribute('href'),'/rights.html');
  user={username:'g_test',displayName:'example@example.test',personal:true,mustChange:false};
  await page.goto('http://127.0.0.1:4177/?personal-test=1#my-ai');
+ await page.getByRole('button',{name:'Setup help'}).click();
+ await page.getByRole('dialog',{name:'Elsewhere Help'}).waitFor();
+ await page.getByRole('button',{name:'Close',exact:true}).click();
  await page.locator('form[data-personal-key="groq"] input').fill('gsk_test_only_1234567890');
  await page.locator('form[data-personal-key="groq"] button').click();
  await page.getByText('API key connected.').waitFor();

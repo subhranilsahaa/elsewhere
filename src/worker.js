@@ -1,3 +1,4 @@
+import {helpMessages,helpRoutes,helpReplyText} from './help.js';
 import {startGoogle,finishGoogle,googleConfigured,clearOAuthCookie} from './google-auth.js';
 import {startOpenRouter,stageOpenRouterCallback,finishOpenRouter,clearOpenRouterCookies} from './openrouter-auth.js';
 import {providers,personalSettings,connectKey,personalChoice,refreshPersonalModels} from './personal-ai.js';
@@ -89,6 +90,27 @@ function streamingResponse(task,ctx){const {readable,writable}=new TransformStre
 function openRouterHeaders(list,extra={}){const h=new Headers({'Cache-Control':'no-store','Referrer-Policy':'no-referrer',...extra});for(const c of list)h.append('Set-Cookie',c);return h}
 async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method=req.method;
  if(method!=='GET'&&method!=='HEAD'&&req.headers.get('Origin')!==new URL(req.url).origin)fail(403,'Invalid origin');
+ if(path==='/help'&&method==='POST'){
+  let messages;try{messages=helpMessages(await body(req,12000))}catch(e){fail(e.status||400,e.message)}
+  const ip=await sign(env.SESSION_SECRET,'help-ip:'+(req.headers.get('CF-Connecting-IP')||'unknown'));
+  // Independent, deliberately small support allowance, plus shared provider guards.
+  await rate(sql,'help-ip:'+ip,12,86400);
+  await rate(sql,'help-user:'+owner,account?10:3,86400);
+  await rate(sql,'help-global-minute',5,60);
+  await rate(sql,'help-global-day',40,86400);
+  const routes=helpRoutes(env);
+  for(const route of routes){
+   try{
+    if(route.provider==='groq')await rate(sql,'groq-global:'+route.model,90,86400);
+    else for(const guard of geminiQuotaPlan(route.model))await rate(sql,guard.key,guard.limit,guard.seconds);
+    const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),18000);let answer='';
+    try{for await(const chunk of infer(env,messages,abort.signal,{...route,maxTokens:300})){answer+=chunk;if(answer.length>=1800){abort.abort();break;}}}
+    finally{clearTimeout(timer)}
+    const reply=helpReplyText(answer);if(reply)return json({reply});
+   }catch{/* Try only the operator's next configured support provider. */}
+  }
+  fail(503,'Live Help is temporarily unavailable. Use the quick setup guide below or try again later.');
+ }
  if(path==='/auth/openrouter/callback'&&method==='GET'){
   try{
    await rate(sql,'openrouter-callback:'+await sign(env.SESSION_SECRET,req.headers.get('CF-Connecting-IP')||'unknown'),30,600);

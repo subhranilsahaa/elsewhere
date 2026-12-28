@@ -105,3 +105,10 @@ to personal requests. Provider quota and optional billing are the user's respons
 
 Google sign-in is a web feature in this release; the existing native Android
 password sign-in remains intact. No OAuth client secret is embedded in the app.
+
+
+## Elsewhere Help and rights notice
+
+The separate Help assistant is available on username/Google login, My AI and the sidebar (also native Android). It uses only the operator's Groq GPT-OSS 20B or Gemini Flash-Lite credentials, never the user's BYO-AI keys. It receives a short bounded support context with no account data, roleplay history or tools. Recognizable credential formats are rejected before inference; never enter any sensitive credentials in support. It does not persist help messages in the conversation database. Rate guards limit support to 3 guest or 10 signed-in questions per day, 12 per IP, 5 per minute globally and 40 per day globally, in addition to shared model limits. This may be adjusted by a future code deploy. The static setup guide is available even if AI quota is exhausted.
+
+The independent fan-content/copyright notice is available at /rights.html. It explains the unofficial nature of the experience, ownership, authorized uploads and reporting concerns without promising immunity from rights claims.
