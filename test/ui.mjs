@@ -62,6 +62,8 @@ await p.getByRole('dialog',{name:'New chat'}).getByRole('button',{name:/Batman/}
 await p.locator('#message').waitFor();
 await p.setViewportSize({width:390,height:460});
 await p.locator('#message').focus();
+// Resize/visualViewport update events are asynchronous in Chromium.
+await p.waitForFunction(()=>document.querySelector('.composer').getBoundingClientRect().bottom<=visualViewport.height+1);
 const mobile=await p.evaluate(()=>({scrollWidth:document.documentElement.scrollWidth,viewport:innerWidth,composerBottom:document.querySelector('.composer').getBoundingClientRect().bottom,visibleHeight:visualViewport.height}));
 assert.equal(mobile.scrollWidth,mobile.viewport);assert.ok(mobile.composerBottom<=mobile.visibleHeight+1);
 await p.screenshot({path:'test-output/mobile-keyboard.png'});
