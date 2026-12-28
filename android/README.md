@@ -8,10 +8,10 @@ Open the `android` directory in Android Studio (JDK 17, Android SDK platform 35,
 
 ```sh
 cd android
-gradle testDebugUnitTest lintDebug assembleDebug
+gradle testDebugUnitTest lintPreview assemblePreview
 ```
 
-The installable, debug-signed APK is `app/build/outputs/apk/debug/app-debug.apk`. The Android-only branch has a GitHub Actions workflow that runs unit tests, lint, builds and verifies the APK. Download the artifact from a successful run. A debug signature is not a permanent Play Store signing key; plan production signing before distributing broadly or publishing updates.
+The installable, debug-signed but non-debuggable, R8/resource-optimized preview APK is `app/build/outputs/apk/preview/app-preview.apk`. `assembleDebug` still builds the development variant. The Android-only branch has a GitHub Actions workflow that runs unit tests, lint, builds and verifies the APK. Download the artifact from a successful run or the APK and SHA-256 checksum from the repository's Android preview prerelease. The workflow publishes a distinct preview tag for each verified build. A debug signature is not a permanent Play Store signing key; plan production signing before distributing broadly or publishing updates.
 
 ## Functionality
 
@@ -20,11 +20,14 @@ The installable, debug-signed APK is `app/build/outputs/apk/debug/app-debug.apk`
 - The Android client uses the same HTTPS endpoints and server-side authorization as the website. Session cookies, not passwords, are encrypted with Android Keystore; no model API key is stored in the app. APK uses a fixed first-party HTTPS origin, refuses HTTP and redirects, and uses the original server-side quota/fallback behavior. User chats remain server-owned.
 - The Android admin lab runs individual synthetic tests; the website's advanced multi-model batch experiments remain on the website.
 
-- Version 1.1 adds a native, bounded Elsewhere Help chat accessible before login, a copyright notice, and an explicit link to the web account-setup experience. Google OAuth, personal provider keys and private character management remain web-only; the external website uses its own Google browser session. Help sends support messages only, not roleplay history.
+- Version 1.2 adds a native, bounded Elsewhere Help chat accessible before login, a copyright notice, and an explicit link to the web account-setup experience. Google OAuth, personal provider keys and private character management remain web-only; the external website uses its own Google browser session. Help sends support messages only, not roleplay history.
 
-## Responsive & refresh behavior
+## Responsive & refresh behavior (1.2.0)
 
-Native Compose lazy lists/grids, stable keys and a dedicated assistant-only streaming state avoid re-rendering the complete chat on every character. Drawer on phones and a persistent navigation sidebar on wide screens; system/keyboard insets handled by Android, input stays above the keyboard, and reverse layout keeps recent messages near the bottom. App asks Android for the highest supported refresh rate up to 120 Hz at the current resolution. This is a preference, not a guarantee: a 60 Hz phone remains 60 Hz, and OEM policies, power saver, thermal conditions and rendering complexity can lower FPS.
+- The site-inspired monochrome interface uses responsive portrait cards, a compact discovery hero, compact action surfaces and accessible 48 dp touch targets. Font scaling and window width change the number of columns.
+- Phones use a compact bottom dock with a drawer for recent conversations; medium windows use a navigation rail; wide windows use a permanent sidebar. Chat hides the dock, uses a centered, keyboard-aware composer and message column, and provides a jump-to-latest action rather than forcing readers away from older messages. Conversation history uses a master/detail layout when space allows.
+- Short Compose page transitions, selected-state color transitions, lazy grids and lists, retained saveable screen state, and a bounded 8 MiB decoded custom-avatar cache. Decoding is off the UI thread. Streamed replies reveal Unicode code points in frame-sized batches (at most roughly 60 text state publications/sec, under load fewer), without recomposing the full transcript for every tick.
+- The app requests a high refresh rate up to 120 Hz where available; the device/OS decides actual rendering rate. No device FPS benchmark is claimed.
 
 ## Verify on device
 
