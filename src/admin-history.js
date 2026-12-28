@@ -35,10 +35,10 @@ export async function readAdminHistory(sql,{path,method='GET',admin=false,search
  if(!uid){
   const rows=await sql`SELECT u.id,u.username,u.suspended,COUNT(cv.id) AS chat_count,COUNT(DISTINCT cv.character_id) AS bot_count,MAX(cv.updated_at) AS last_used
    FROM app_users u LEFT JOIN conversations cv ON cv.owner_id=u.id AND NOT cv.private_test
-   GROUP BY u.id,u.username,u.suspended ORDER BY MAX(cv.updated_at) DESC NULLS LAST,u.username,u.id LIMIT ${limit} OFFSET ${offset}`;
+   WHERE u.google_sub IS NULL GROUP BY u.id,u.username,u.suspended ORDER BY MAX(cv.updated_at) DESC NULLS LAST,u.username,u.id LIMIT ${limit} OFFSET ${offset}`;
   return ok(listPage(rows,offset,row=>({...account(row),chatCount:count(row.chat_count),botCount:count(row.bot_count),lastUsed:row.last_used||null})));
  }
- const [user]=await sql`SELECT id,username,suspended FROM app_users WHERE id=${uid}`;if(!user)return notFound();
+ const [user]=await sql`SELECT id,username,suspended FROM app_users WHERE id=${uid} AND google_sub IS NULL`;if(!user)return notFound();
  if(!bid){
   const rows=await sql`SELECT c.id,c.display_name,c.avatar,c.universe,COUNT(cv.id) AS chat_count,MAX(cv.updated_at) AS last_used
    FROM conversations cv JOIN characters c ON c.id=cv.character_id

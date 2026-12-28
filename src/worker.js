@@ -1,7 +1,9 @@
+import {startGoogle,finishGoogle,googleConfigured,clearOAuthCookie} from './google-auth.js';
+import {providers,personalSettings,connectKey,personalChoice} from './personal-ai.js';
 import {routingState,MODEL,GROQ_QWEN_MODEL} from './model-routing.js';
 import {EMOTION_VERSION,activeSceneHistory} from './emotional-engine.js';
 import {validateAvatar,customAvatarSource} from '../public/avatar-data.js';
-import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,createAccount,setSuspension,deleteAccount,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat} from './accounts.js';
+import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,createAccount,setSuspension,deleteAccount,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat,googleAccount} from './accounts.js';
 import {neon} from '@neondatabase/serverless';
 import {validatePersona,compilePersona,boundedHistory,compactMemory} from './persona.js';
 import {advanceSceneState,sceneContext,sceneReply,roleplayHistory,roleplayEvents,CONDITION_VERSION} from './continuity.js';
@@ -35,7 +37,7 @@ async function adminAuth(req,env,owner){let [exp,sig]=(cookies(req).elsewhere_ad
 async function adminCookie(env,owner){const exp=Date.now()+8*3600*1000;return cookie('elsewhere_admin',exp+'.'+await sign(env.SESSION_SECRET,'admin:'+owner+':'+exp+':'+await sign(env.SESSION_SECRET,env.ADMIN_KEY)),8*3600)}
 function immutableResponse(response,headers){const h=new Headers(response.headers);for(const [k,v] of Object.entries(headers))if(v)h.append(k,v);return new Response(response.body,{status:response.status,headers:h})}
 async function body(req,max=120000){if(Number(req.headers.get('Content-Length')||0)>max)fail(413,'Request too large');const raw=await req.text();if(raw.length>max)fail(413,'Request too large');try{return JSON.parse(raw)}catch{fail(400,'Invalid JSON')}}
-const publicChar=r=>({id:r.id,slug:r.slug,name:r.display_name,universe:r.universe,description:r.description,tag:r.tag,avatar:customAvatarSource(r.avatar),visibility:r.visibility,version:Number(r.version||0)});
+const publicChar=r=>({id:r.id,slug:r.slug,name:r.display_name,universe:r.universe,description:r.description,tag:r.tag,avatar:customAvatarSource(r.avatar),visibility:r.private_owner_id?'private':r.visibility,owned:!!r.private_owner_id,version:Number(r.version||0)});
 const adminChar=r=>({...publicChar(r),persona:r.persona});
 const conversation=(r,msgs=[])=>({id:r.id,characterId:r.character_id,name:r.display_name,personaVersion:Number(r.version),test:r.private_test,updated:new Date(r.updated_at).getTime(),messages:msgs.map(m=>({role:m.role,content:m.content}))});
 async function rate(sql,key,limit,seconds){const bucket=key+':'+Math.floor(Date.now()/(seconds*1000));let rows=await sql`INSERT INTO rate_limits(bucket,count,expires_at) VALUES (${bucket},1,now()+(${seconds}::int*interval '1 second')) ON CONFLICT(bucket) DO UPDATE SET count=rate_limits.count+1 RETURNING count`;if(rows[0].count>limit)fail(429,'Rate limit reached. Please try again later.')}
@@ -65,18 +67,18 @@ async function chooseProvider(env,sql,owner,req,{evaluation=false,groqOnly=false
  const route=await nextProvider();if(!route)fail(429,'Daily inference quota reached. Try again after 00:00 UTC, or connect the local model in Auto mode.');
  return {route,provider:route.provider,local,mode,nextProvider,explicit:!!explicit||groqOnly,...(explicit?{model:explicit.model}: {})};
 }
-async function fetchConversation(sql,id,owner,admin){if(!UUID.test(id))fail(404,'Conversation not found');const [row]=await sql`SELECT cv.*,c.display_name,v.version,v.persona FROM conversations cv JOIN characters c ON c.id=cv.character_id JOIN persona_versions v ON v.id=cv.pinned_persona_version_id WHERE cv.id=${id} AND cv.owner_id=${owner} AND (NOT cv.private_test OR ${admin})`;if(!row)fail(404,'Conversation not found');return row}
-async function createConversation(sql,owner,characterId,test,admin){if(test&&!admin)fail(403,'Admin access required');const [c]=await sql`SELECT c.*,v.id AS persona_id,v.version,v.persona FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${characterId} AND (c.visibility='published' OR ${test})`;if(!c)fail(404,'Character not available');const id=crypto.randomUUID(),greeting=c.persona.greeting;await sql.transaction([sql`INSERT INTO conversations(id,owner_id,character_id,pinned_persona_version_id,private_test) VALUES(${id},${owner},${c.id},${c.persona_id},${test})`,sql`INSERT INTO messages(conversation_id,role,content) VALUES(${id},'assistant',${greeting})`,sql`INSERT INTO conversation_state(conversation_id) VALUES(${id})`]);return conversation({id,character_id:c.id,display_name:c.display_name,version:c.version,private_test:test,updated_at:new Date()},[{role:'assistant',content:greeting}])}
+async function fetchConversation(sql,id,owner,admin){if(!UUID.test(id))fail(404,'Conversation not found');const [row]=await sql`SELECT cv.*,c.display_name,v.version,v.persona FROM conversations cv JOIN characters c ON c.id=cv.character_id JOIN persona_versions v ON v.id=cv.pinned_persona_version_id WHERE cv.id=${id} AND cv.owner_id=${owner} AND (NOT cv.private_test OR ${admin}) AND (c.private_owner_id IS NULL OR c.private_owner_id=${owner})`;if(!row)fail(404,'Conversation not found');return row}
+async function createConversation(sql,owner,characterId,test,admin){if(test&&!admin)fail(403,'Admin access required');const [c]=await sql`SELECT c.*,v.id AS persona_id,v.version,v.persona FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${characterId} AND ((c.private_owner_id IS NULL AND (c.visibility='published' OR ${test})) OR (c.private_owner_id=${owner} AND NOT ${test} AND c.archived_at IS NULL))`;if(!c)fail(404,'Character not available');const id=crypto.randomUUID(),greeting=c.persona.greeting;await sql.transaction([sql`INSERT INTO conversations(id,owner_id,character_id,pinned_persona_version_id,private_test) VALUES(${id},${owner},${c.id},${c.persona_id},${test})`,sql`INSERT INTO messages(conversation_id,role,content) VALUES(${id},'assistant',${greeting})`,sql`INSERT INTO conversation_state(conversation_id) VALUES(${id})`]);return conversation({id,character_id:c.id,display_name:c.display_name,version:c.version,private_test:test,updated_at:new Date()},[{role:'assistant',content:greeting}])}
 async function createPrivateTest(sql,owner,c){
- if(!c||!c.id)fail(400,'Character required');const id=str(c.id,80);let p;try{p=validatePersona(c.persona)}catch(e){fail(400,e.message)}const [existing]=await sql`SELECT id,display_name FROM characters WHERE id=${id}`;
+ if(!c||!c.id)fail(400,'Character required');const id=str(c.id,80);if(id.startsWith('personal-'))fail(404,'Character not available');let p;try{p=validatePersona(c.persona)}catch(e){fail(400,e.message)}const [existing]=await sql`SELECT id,display_name FROM characters WHERE id=${id} AND private_owner_id IS NULL`;
  if(!existing){await saveCharacter(sql,id,{...c,visibility:'draft'});return createConversation(sql,owner,id,true,true)}
  const convId=crypto.randomUUID(),compiled=compilePersona(p,{variant:'B'});const [v]=await sql`INSERT INTO persona_versions(character_id,version,schema_version,persona,compiled_prompt,provenance,created_by) SELECT ${id},COALESCE(max(version),0)+1,1,${JSON.stringify(p)}::jsonb,${compiled},'{"private_test":true}'::jsonb,'operator' FROM persona_versions WHERE character_id=${id} RETURNING id,version`;
  await sql.transaction([sql`INSERT INTO conversations(id,owner_id,character_id,pinned_persona_version_id,private_test) VALUES(${convId},${owner},${id},${v.id},true)`,sql`INSERT INTO messages(conversation_id,role,content) VALUES(${convId},'assistant',${p.greeting})`,sql`INSERT INTO conversation_state(conversation_id) VALUES(${convId})`]);
  return conversation({id:convId,character_id:id,display_name:existing.display_name,version:v.version,private_test:true,updated_at:new Date()},[{role:'assistant',content:p.greeting}])
 }
-async function saveCharacter(sql,id,c){if(!/^[a-z0-9-]{1,80}$/i.test(id))fail(400,'Invalid character ID');const name=str(c.name,80),universe=str(c.universe,100),tag=str(c.tag,40),desc=str(c.description,1000);if(!name)fail(400,'Display name required');let p;try{p=validatePersona(c.persona)}catch(e){fail(400,e.message)}let avatar;try{avatar=validateAvatar(c.avatar)}catch(e){fail(400,e.message)}const visibility=c.visibility==='published'?'published':'draft',slug=str(c.slug||id,80).replace(/[^a-z0-9-]/gi,'-').toLowerCase()||id;const compiled=compilePersona(p,{variant:'B'});
+async function saveCharacter(sql,id,c){if(id.startsWith('personal-'))fail(404,'Character not available');if(!/^[a-z0-9-]{1,80}$/i.test(id))fail(400,'Invalid character ID');const name=str(c.name,80),universe=str(c.universe,100),tag=str(c.tag,40),desc=str(c.description,1000);if(!name)fail(400,'Display name required');let p;try{p=validatePersona(c.persona)}catch(e){fail(400,e.message)}let avatar;try{avatar=validateAvatar(c.avatar)}catch(e){fail(400,e.message)}const visibility=c.visibility==='published'?'published':'draft',slug=str(c.slug||id,80).replace(/[^a-z0-9-]/gi,'-').toLowerCase()||id;const compiled=compilePersona(p,{variant:'B'});
  const result=await sql.transaction([
-  sql`INSERT INTO characters(id,slug,display_name,universe,description,avatar,tag,visibility) VALUES(${id},${slug},${name},${universe},${desc},${avatar},${tag},${visibility}) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,universe=excluded.universe,description=excluded.description,avatar=excluded.avatar,tag=excluded.tag,visibility=excluded.visibility,updated_at=now()`,
+  sql`INSERT INTO characters(id,slug,display_name,universe,description,avatar,tag,visibility) VALUES(${id},${slug},${name},${universe},${desc},${avatar},${tag},${visibility}) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,universe=excluded.universe,description=excluded.description,avatar=excluded.avatar,tag=excluded.tag,visibility=excluded.visibility,updated_at=now() WHERE characters.private_owner_id IS NULL`,
   sql`INSERT INTO persona_versions(character_id,version,schema_version,persona,compiled_prompt,created_by) SELECT ${id},COALESCE(max(version),0)+1,1,${JSON.stringify(p)}::jsonb,${compiled},'operator' FROM persona_versions WHERE character_id=${id}`,
   sql`UPDATE characters SET active_persona_version_id=(SELECT max(id) FROM persona_versions WHERE character_id=${id}) WHERE id=${id}`,
   sql`SELECT c.*,v.version,v.persona FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${id}`
@@ -85,6 +87,23 @@ async function saveCharacter(sql,id,c){if(!/^[a-z0-9-]{1,80}$/i.test(id))fail(40
 function streamingResponse(task,ctx){const {readable,writable}=new TransformStream();const writer=writable.getWriter();const send=async obj=>{await writer.write(encoder.encode('data: '+JSON.stringify(obj)+'\n\n'))};ctx.waitUntil((async()=>{try{await task(send)}catch{try{await send({error:'Generation failed. Please try again.'})}catch{}}finally{try{await writer.close()}catch{}}})());return new Response(readable,{headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})}
 async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method=req.method;
  if(method!=='GET'&&method!=='HEAD'&&req.headers.get('Origin')!==new URL(req.url).origin)fail(403,'Invalid origin');
+ if(path==='/auth/google/start'&&method==='GET'){
+  if(!googleConfigured(env))fail(503,'Google sign-in is not yet configured.');
+  if(account)fail(409,'Sign out before switching accounts.');
+  await rate(sql,'google-start:'+await sign(env.SESSION_SECRET,req.headers.get('CF-Connecting-IP')||'unknown'),30,600);
+  return startGoogle(env);
+ }
+ if(path==='/auth/google/callback'&&method==='GET'){
+  const h=new Headers({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});h.append('Set-Cookie',clearOAuthCookie());
+  try{
+   if(account)throw Error('Already signed in');
+   await rate(sql,'google-callback:'+await sign(env.SESSION_SECRET,req.headers.get('CF-Connecting-IP')||'unknown'),30,600);
+   const identity=await finishGoogle(env,req),user=await googleAccount(sql,identity);
+   if(!user)throw Error('Account suspended');
+   const token=await createSession(sql,user);h.append('Set-Cookie',sessionCookie(token));h.append('Set-Cookie',cookie('elsewhere_admin','',0));h.set('Location','/#my-ai');
+  }catch{h.set('Location','/?google_error=1')}
+  return new Response(null,{status:303,headers:h});
+ }
  if(path==='/auth/login'&&method==='POST'){
   if(account)fail(409,'Sign out before switching accounts');
   const b=await body(req),username=normalizeUsername(b?.username),password=b?.password;
@@ -101,20 +120,63 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   await endSession(sql,cookies(req).elsewhere_account);const h=new Headers({'Cache-Control':'no-store','Content-Type':'application/json'});h.append('Set-Cookie',sessionCookie('',0));h.append('Set-Cookie',cookie('elsewhere_admin','',0));return new Response(JSON.stringify({ok:true}),{headers:h});
  }
  if(path==='/auth/password'&&method==='POST'){
-  if(!account)fail(401,'Sign in required');await rate(sql,'password-change:'+account.id,8,600);
+  if(!account)fail(401,'Sign in required');if(account.google_sub)fail(403,'Google accounts use Google sign-in.');await rate(sql,'password-change:'+account.id,8,600);
   const b=await body(req);if(!validPassword(b?.current)||!validNewPassword(b?.password)||b.current===b.password)fail(400,'Choose a different password of at least 12 characters (at most 72 UTF-8 bytes).');
   const changed=await changePassword(sql,account,b.current,b.password);if(!changed)fail(401,'Current password is incorrect or the account changed.');
   const token=await createSession(sql,changed);return json({account:publicAccount(changed)},200,{'Set-Cookie':sessionCookie(token)});
  }
- if(path==='/status'&&method==='GET'){const local=await localStatus(env),mode=inferenceMode(env,local),providers=providerPlan(env,mode,{...local,busy:false});return json({database:true,account:publicAccount(account),accountRequired:true,inference:!!providers.length,admin,model:providers[0]?.model||'',providerMode:mode,primaryProvider:providers[0]?.provider||null,...cloudSettings(env),localOnline:local.online,localModel:local.model,...(admin?{localPaired:!!local.paired}: {})});}
- if(path==='/characters'&&method==='GET'){const rows=await sql`SELECT c.*,v.version FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.visibility='published' ORDER BY c.created_at LIMIT 100`;return json({characters:rows.map(publicChar)})}
- if(path==='/admin/login'&&method==='POST'){const ip=await sign(env.SESSION_SECRET,'ip:'+(req.headers.get('CF-Connecting-IP')||'unknown'));await rate(sql,'login:'+ip,5,600);const b=await body(req);if(!env.ADMIN_KEY||typeof b.key!=='string'||b.key.length>500||!await same(b.key,env.ADMIN_KEY))fail(401,'Invalid admin key');return json({ok:true},200,{'Set-Cookie':await adminCookie(env,guest)})}
+ if(path==='/status'&&method==='GET'&&account?.google_sub){const settings=await personalSettings(sql,account.id),primary=settings.connections.find(c=>c.provider===settings.preferred)||settings.connections[0];return json({database:true,account:publicAccount(account),accountRequired:true,googleConfigured:googleConfigured(env),inference:!!primary,admin:false,model:primary?.model||'',providerMode:'personal',primaryProvider:primary?.provider||null});}
+ if(path==='/status'&&method==='GET'){const local=await localStatus(env),mode=inferenceMode(env,local),providers=providerPlan(env,mode,{...local,busy:false});return json({database:true,googleConfigured:googleConfigured(env),account:publicAccount(account),accountRequired:true,inference:!!providers.length,admin,model:providers[0]?.model||'',providerMode:mode,primaryProvider:providers[0]?.provider||null,...cloudSettings(env),localOnline:local.online,localModel:local.model,...(admin?{localPaired:!!local.paired}: {})});}
+ if(path==='/characters'&&method==='GET'){const rows=await sql`SELECT c.*,v.version FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE (c.private_owner_id IS NULL AND c.visibility='published') OR (c.private_owner_id=${account?.google_sub?account.id:null} AND c.archived_at IS NULL) ORDER BY (c.private_owner_id IS NOT NULL) DESC,c.created_at LIMIT 150`;return json({characters:rows.map(publicChar)})}
+ if(path.startsWith('/me/')){
+  if(!account?.google_sub)fail(403,'Google sign-in required.');
+  const user=account.id;
+  if(path==='/me/ai'&&method==='GET')return json(await personalSettings(sql,user));
+  const keyRoute=path.match(/^\/me\/ai\/(gemini|groq)$/);
+  if(keyRoute&&method==='PUT'){
+   await rate(sql,'personal-keys:'+user,12,600);const b=await body(req,2048);
+   try{return json(await connectKey(sql,env,user,keyRoute[1],b.key))}catch(e){fail(400,/^(Enter a valid|The provider rejected|Could not reach|Provider quota|Unable to verify|No supported)/.test(e.message)?e.message:'Could not securely connect this key. Try again.')}
+  }
+  if(keyRoute&&method==='DELETE'){await sql`DELETE FROM app_user_ai_keys WHERE user_id=${user} AND provider=${keyRoute[1]}`;return json(await personalSettings(sql,user));}
+  if(path==='/me/ai'&&method==='PUT'){
+   const b=await body(req,3000);if(!providers.includes(b.preferred)||!providers.includes(b.provider)||typeof b.model!=='string')fail(400,'Choose a connected provider and model.');
+   const result=await sql.transaction([sql`UPDATE app_user_ai_keys SET model=${b.model},updated_at=now() WHERE user_id=${user} AND provider=${b.provider} AND available_models ? ${b.model} RETURNING provider`,sql`UPDATE app_users SET preferred_ai=${b.preferred} WHERE id=${user} AND EXISTS(SELECT 1 FROM app_user_ai_keys WHERE user_id=${user} AND provider=${b.preferred})`]);
+   if(!result[0].length)fail(400,'This model is not available on your connected key.');
+   return json(await personalSettings(sql,user));
+  }
+  if(path==='/me/characters'&&method==='GET'){
+   const rows=await sql`SELECT c.*,v.version,v.persona FROM characters c JOIN persona_versions v ON c.active_persona_version_id=v.id WHERE c.private_owner_id=${user} AND c.archived_at IS NULL ORDER BY c.updated_at DESC LIMIT 50`;
+   return json({characters:rows.map(adminChar)});
+  }
+  const charRoute=path.match(/^\/me\/characters\/(personal-[0-9a-f-]+)$/);
+  if((path==='/me/characters'&&method==='POST')||(charRoute&&method==='PUT')){
+   await rate(sql,'personal-character-edit:'+user,30,3600);
+   const b=await body(req,120000),name=str(b.name,80);if(!name)fail(400,'Name required.');
+   let p;try{p=validatePersona(b.persona)}catch(e){fail(400,e.message)}
+   const id=charRoute?charRoute[1]:'personal-'+crypto.randomUUID(),compiled=compilePersona(p,{variant:'B'});
+   const [existing]=await sql`SELECT id FROM characters WHERE id=${id} AND private_owner_id=${user} AND archived_at IS NULL`;
+   if(charRoute&&!existing)fail(404,'Character not found.');
+   const [count]=await sql`SELECT count(*)::int AS total FROM characters WHERE private_owner_id=${user} AND archived_at IS NULL`;
+   if(!charRoute&&count.total>=50)fail(429,'Archive a character before creating another.');
+   const result=await sql.transaction([
+    sql`INSERT INTO characters(id,slug,display_name,universe,description,tag,visibility,private_owner_id) VALUES(${id},${id},${name},${str(b.universe,100)},${str(b.description,1000)},${str(b.tag,40)},'draft',${user}) ON CONFLICT(id) DO UPDATE SET display_name=EXCLUDED.display_name,universe=EXCLUDED.universe,description=EXCLUDED.description,tag=EXCLUDED.tag,updated_at=now() WHERE characters.private_owner_id=${user} AND characters.archived_at IS NULL RETURNING id`,
+    sql`INSERT INTO persona_versions(character_id,version,schema_version,persona,compiled_prompt,created_by) SELECT ${id},COALESCE(max(v.version),0)+1,1,${JSON.stringify(p)}::jsonb,${compiled},'personal' FROM characters c LEFT JOIN persona_versions v ON v.character_id=c.id WHERE c.id=${id} AND c.private_owner_id=${user} AND c.archived_at IS NULL GROUP BY c.id`,
+    sql`UPDATE characters SET active_persona_version_id=(SELECT max(id) FROM persona_versions WHERE character_id=${id}) WHERE id=${id} AND private_owner_id=${user} AND archived_at IS NULL`,
+    sql`SELECT c.*,v.version,v.persona FROM characters c JOIN persona_versions v ON c.active_persona_version_id=v.id WHERE c.id=${id} AND c.private_owner_id=${user} AND c.archived_at IS NULL`
+   ]);
+   if(!result[3][0])fail(404,'Character not found.');
+   return json({character:adminChar(result[3][0])},charRoute?200:201);
+  }
+  if(charRoute&&method==='DELETE'){const rows=await sql`UPDATE characters SET archived_at=now() WHERE id=${charRoute[1]} AND private_owner_id=${user} AND archived_at IS NULL RETURNING id`;if(!rows.length)fail(404,'Character not found.');return json({ok:true});}
+  fail(404,'Not found');
+ }
+ if(path==='/admin/login'&&method==='POST'){if(account?.google_sub)fail(403,'Sign out of your Google account before using the admin area.');const ip=await sign(env.SESSION_SECRET,'ip:'+(req.headers.get('CF-Connecting-IP')||'unknown'));await rate(sql,'login:'+ip,5,600);const b=await body(req);if(!env.ADMIN_KEY||typeof b.key!=='string'||b.key.length>500||!await same(b.key,env.ADMIN_KEY))fail(401,'Invalid admin key');return json({ok:true},200,{'Set-Cookie':await adminCookie(env,guest)})}
  if(path==='/admin/logout'&&method==='POST')return json({ok:true},200,{'Set-Cookie':cookie('elsewhere_admin','',0)});
  if(path.startsWith('/admin/')&&!admin)fail(403,'Admin access required');
  if(path.startsWith('/admin/history/')){if(method==='GET'&&path.endsWith('/export'))await rate(sql,'admin-export:'+owner,60,600);const result=await readAdminHistory(sql,{path,method,admin,searchParams:new URL(req.url).searchParams});return result.response||json(result.data,result.status);}
  if(path==='/admin/accounts'&&method==='GET'){
-  const rows=await sql`SELECT username,must_change_password,suspended,updated_at FROM app_users ORDER BY username`;
-  return json({accounts:rows.map(r=>({username:r.username,mustChange:r.must_change_password,suspended:r.suspended,updatedAt:r.updated_at}))});
+  const rows=await sql`SELECT username,must_change_password,suspended,updated_at,google_sub FROM app_users ORDER BY username`;
+  return json({accounts:rows.map(r=>({username:r.username,mustChange:r.must_change_password,suspended:r.suspended,updatedAt:r.updated_at,google:!!r.google_sub}))});
  }
  if(path==='/admin/accounts/create'&&method==='POST'){
   await rate(sql,'account-admin:'+guest,20,600);const b=await body(req),user=normalizeUsername(b?.username);
@@ -164,11 +226,11 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
   try{let answer='',transport='direct';for await(const delta of infer(env,[{role:'user',content:'Reply with only OK.'}],controller.signal,{provider:'groq',maxTokens:128,onTransport:t=>transport=t}))answer+=delta;if(!answer.trim())throw new GroqError(0,'returned no text.');return json({ok:true,model:providerModel(env,choice.provider),transport})}catch(e){fail(503,e instanceof GroqError?e.message:controller.signal.aborted?'Groq test timed out.':'Groq returned an invalid stream.')}finally{clearTimeout(timer)}
  }
- if(path==='/admin/evaluate'&&method==='POST'){const b=await body(req);if(!['A','B','C'].includes(b.variant)||!Array.isArray(b.messages)||b.messages.length>64)fail(400,'Invalid evaluation request');await rate(sql,'eval:'+owner,60,86400);const [row]=await sql`SELECT v.persona,c.display_name FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${str(b.characterId,80)}`;if(!row)fail(404,'Character unavailable');const scene=advanceSceneState({},b.messages,row.display_name),active=activeSceneHistory(b.messages),history=boundedHistory(roleplayHistory(active.slice(-16),row.display_name)),input=b.messages.at(-1)?.content||'',direct=sceneReply(scene,input,row.display_name);if(direct)return json({reply:direct,latencyMs:0,approximateInputTokens:0,approximateOutputTokens:0,model:'',provider:'scene'});const choice=await chooseProvider(env,sql,owner,req,{evaluation:true,selection:{provider:b.provider,model:b.model}});const memory=b.variant==='C'&&active.length>16?compactMemory('',roleplayHistory(active.slice(0,-16),row.display_name)):'',system=compilePersona(row.persona,{variant:b.variant,input,memory,scene:sceneContext(scene,row.display_name)})+'\nFor this evaluation, reply exactly as in a natural roleplay turn; do not pad.';const begin=Date.now();let answer='',actual=choice.provider,actualModel=choice.route.model||providerModel(env,choice.provider,choice.local);const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),45000);try{for await(const event of roleplayEvents(inferWithFallback(env,[{role:'system',content:system},...history],abort.signal,choice,{maxTokens:ROLEPLAY_MAX_TOKENS}),{input,name:row.display_name,persona:row.persona,scene})){if(event.provider){actual=event.provider;actualModel=event.model;}else answer+=event.delta}if(!answer)fail(503,'No evaluation reply was returned.');}catch(e){if(e instanceof HttpError)throw e;fail(503,abort.signal.aborted?'Evaluation timed out.':(/^(Gemini|OpenRouter) (request failed \(HTTP [0-9]{3}\)\.|network request failed\.|returned no visible dialogue\.)/.test(e.message)?e.message:actual+' did not return a valid reply. Check its API key, quota and model availability.'))}finally{clearTimeout(timer)}return json({reply:answer,latencyMs:Date.now()-begin,approximateInputTokens:Math.ceil((system.length+history.reduce((n,m)=>n+m.content.length,0))/4),approximateOutputTokens:Math.ceil(answer.length/4),model:actualModel,provider:actual})}
- if(path==='/admin/characters'&&method==='GET'){const rows=await sql`SELECT c.*,v.version,v.persona FROM characters c LEFT JOIN persona_versions v ON v.id=c.active_persona_version_id ORDER BY c.created_at LIMIT 100`;return json({characters:rows.map(adminChar)})}
- let a=path.match(/^\/admin\/characters\/([^/]+)(\/versions)?$/);if(a&&a[2]&&method==='GET'){let rows=await sql`SELECT version,persona,created_at,provenance FROM persona_versions WHERE character_id=${a[1]} ORDER BY version LIMIT 80`;return json({versions:rows})}if(a&&!a[2]&&method==='PUT'){const c=await body(req,400000);return json({character:await saveCharacter(sql,a[1],c)})}
+ if(path==='/admin/evaluate'&&method==='POST'){const b=await body(req);if(!['A','B','C'].includes(b.variant)||!Array.isArray(b.messages)||b.messages.length>64)fail(400,'Invalid evaluation request');await rate(sql,'eval:'+owner,60,86400);const [row]=await sql`SELECT v.persona,c.display_name FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${str(b.characterId,80)} AND c.private_owner_id IS NULL`;if(!row)fail(404,'Character unavailable');const scene=advanceSceneState({},b.messages,row.display_name),active=activeSceneHistory(b.messages),history=boundedHistory(roleplayHistory(active.slice(-16),row.display_name)),input=b.messages.at(-1)?.content||'',direct=sceneReply(scene,input,row.display_name);if(direct)return json({reply:direct,latencyMs:0,approximateInputTokens:0,approximateOutputTokens:0,model:'',provider:'scene'});const choice=await chooseProvider(env,sql,owner,req,{evaluation:true,selection:{provider:b.provider,model:b.model}});const memory=b.variant==='C'&&active.length>16?compactMemory('',roleplayHistory(active.slice(0,-16),row.display_name)):'',system=compilePersona(row.persona,{variant:b.variant,input,memory,scene:sceneContext(scene,row.display_name)})+'\nFor this evaluation, reply exactly as in a natural roleplay turn; do not pad.';const begin=Date.now();let answer='',actual=choice.provider,actualModel=choice.route.model||providerModel(env,choice.provider,choice.local);const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),45000);try{for await(const event of roleplayEvents(inferWithFallback(env,[{role:'system',content:system},...history],abort.signal,choice,{maxTokens:ROLEPLAY_MAX_TOKENS}),{input,name:row.display_name,persona:row.persona,scene})){if(event.provider){actual=event.provider;actualModel=event.model;}else answer+=event.delta}if(!answer)fail(503,'No evaluation reply was returned.');}catch(e){if(e instanceof HttpError)throw e;fail(503,abort.signal.aborted?'Evaluation timed out.':(/^(Gemini|OpenRouter) (request failed \(HTTP [0-9]{3}\)\.|network request failed\.|returned no visible dialogue\.)/.test(e.message)?e.message:actual+' did not return a valid reply. Check its API key, quota and model availability.'))}finally{clearTimeout(timer)}return json({reply:answer,latencyMs:Date.now()-begin,approximateInputTokens:Math.ceil((system.length+history.reduce((n,m)=>n+m.content.length,0))/4),approximateOutputTokens:Math.ceil(answer.length/4),model:actualModel,provider:actual})}
+ if(path==='/admin/characters'&&method==='GET'){const rows=await sql`SELECT c.*,v.version,v.persona FROM characters c LEFT JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.private_owner_id IS NULL ORDER BY c.created_at LIMIT 100`;return json({characters:rows.map(adminChar)})}
+ let a=path.match(/^\/admin\/characters\/([^/]+)(\/versions)?$/);if(a&&a[2]&&method==='GET'){let rows=await sql`SELECT version,persona,created_at,provenance FROM persona_versions WHERE character_id=${a[1]} AND EXISTS(SELECT 1 FROM characters c WHERE c.id=${a[1]} AND c.private_owner_id IS NULL) ORDER BY version LIMIT 80`;return json({versions:rows})}if(a&&!a[2]&&method==='PUT'){const c=await body(req,400000);return json({character:await saveCharacter(sql,a[1],c)})}
  if((path==='/conversations'||path==='/admin/test-chat')&&method==='POST'){await rate(sql,'create:'+owner,50,86400);const b=await body(req,path==='/admin/test-chat'?400000:120000);return json({conversation:path==='/admin/test-chat'&&b.character?await createPrivateTest(sql,owner,b.character):await createConversation(sql,owner,str(b.characterId,80),path==='/admin/test-chat',admin)},201)}
- if(path==='/conversations'&&method==='GET'){const rows=await sql`SELECT cv.*,c.display_name,v.version,(SELECT content FROM messages WHERE conversation_id=cv.id ORDER BY id DESC LIMIT 1) AS last_message FROM conversations cv JOIN characters c ON c.id=cv.character_id JOIN persona_versions v ON v.id=cv.pinned_persona_version_id WHERE cv.owner_id=${owner} AND (NOT cv.private_test OR ${admin}) ORDER BY cv.updated_at DESC LIMIT 100`;return json({conversations:rows.map(r=>conversation(r,[{role:'assistant',content:r.last_message||''}]))})}
+ if(path==='/conversations'&&method==='GET'){const rows=await sql`SELECT cv.*,c.display_name,v.version,(SELECT content FROM messages WHERE conversation_id=cv.id ORDER BY id DESC LIMIT 1) AS last_message FROM conversations cv JOIN characters c ON c.id=cv.character_id JOIN persona_versions v ON v.id=cv.pinned_persona_version_id WHERE cv.owner_id=${owner} AND (NOT cv.private_test OR ${admin}) AND (c.private_owner_id IS NULL OR c.private_owner_id=${owner}) ORDER BY cv.updated_at DESC LIMIT 100`;return json({conversations:rows.map(r=>conversation(r,[{role:'assistant',content:r.last_message||''}]))})}
  let match=path.match(/^\/conversations\/([^/]+)(\/messages|\/new|\/export)?$/);
  if(match){const id=match[1];const row=await fetchConversation(sql,id,owner,admin);
   if(match[2]==='/export'&&method==='GET'){await rate(sql,'chat-export:'+owner,60,600);return transcriptResponse(sql,{id,owner,botId:row.character_id,name:row.display_name,username:account?.username||'You',createdAt:row.created_at,updatedAt:row.updated_at,allowPrivate:admin});}
@@ -176,7 +238,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   if(!match[2]&&method==='GET'){const msgs=await sql`SELECT role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=${id} ORDER BY id DESC LIMIT 300) m ORDER BY id`;return json({conversation:conversation(row,msgs)})}
   if(!match[2]&&method==='DELETE'){await sql`DELETE FROM conversations WHERE id=${id} AND owner_id=${owner}`;return json({ok:true})}
   if(match[2]==='/messages'&&method==='POST'){
-   if(!env.AI&&!env.GROQ_API_KEY&&!env.LOCAL_BRIDGE)fail(503,'Inference is not configured');const b=await body(req),content=typeof b.content==='string'?b.content.trim():'';if(!content||content.length>5000||!UUID.test(b.requestId||''))fail(400,'Invalid message or request ID');const requestId=b.requestId;
+   if(!account?.google_sub&&!env.AI&&!env.GROQ_API_KEY&&!env.GEMINI_API_KEY&&!env.LOCAL_BRIDGE)fail(503,'Inference is not configured');const b=await body(req),content=typeof b.content==='string'?b.content.trim():'';if(!content||content.length>5000||!UUID.test(b.requestId||''))fail(400,'Invalid message or request ID');const requestId=b.requestId;
    const prior=await sql`SELECT role,content FROM messages WHERE conversation_id=${id} AND request_id=${requestId}`;const priorReply=prior.find(x=>x.role==='assistant');if(priorReply)return streamingResponse(async send=>{await send({delta:priorReply.content});await send({done:true})},ctx);
    const locked=await sql`UPDATE conversations SET generation_started_at=now() WHERE id=${id} AND (generation_started_at IS NULL OR generation_started_at<now()-interval '3 minutes') RETURNING id`;if(!locked.length)fail(409,'Another reply is already generating');
    const release=()=>sql`UPDATE conversations SET generation_started_at=NULL,updated_at=now() WHERE id=${id}`;
@@ -188,7 +250,11 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
       :await sql`SELECT id,role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=${id} ORDER BY id DESC LIMIT 500) z ORDER BY id`;
     let scene=advanceSceneState(previous,priorScenes,row.display_name);
     const direct=sceneReply(scene,content,row.display_name);
-    const choice=direct?null:await chooseProvider(env,sql,owner,req);
+    let choice=null;
+    if(account?.google_sub){
+     await rate(sql,'personal-minute:'+owner,40,60);
+     choice=await personalChoice(sql,env,owner);if(!choice)fail(403,'Connect your own Gemini or Groq key in My AI before chatting.');if(direct)choice=null;
+    }else if(!direct)choice=await chooseProvider(env,sql,owner,req);
     if(direct)await rate(sql,'scene:'+owner,120,600);
     await sql`INSERT INTO messages(conversation_id,role,content,request_id) VALUES(${id},'user',${content},${requestId}) ON CONFLICT (conversation_id,request_id,role) DO NOTHING`;
     const recent=await sql`SELECT id,role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=${id} ORDER BY id DESC LIMIT 28) z ORDER BY id`;
@@ -201,7 +267,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
     const system=compilePersona(row.persona,{input:content,memory,scene:sceneContext(scene,row.display_name)});const messages=[{role:'system',content:system},...boundedHistory(roleplayHistory(current,row.display_name))];
     return streamingResponse(async send=>{let answer='';const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),190000);try{
       if(direct){answer=direct;await send({provider:'scene',model:''});await send({delta:answer})}
-      else for await(const event of roleplayEvents(inferWithFallback(env,messages,abort.signal,choice,{maxTokens:ROLEPLAY_MAX_TOKENS}),{input:content,name:row.display_name,persona:row.persona,scene})){if(event.provider){await send(event);continue}answer+=event.delta;await send(event)}
+      else for await(const event of roleplayEvents(inferWithFallback(choice.inferenceEnv||env,messages,abort.signal,choice,{maxTokens:ROLEPLAY_MAX_TOKENS}),{input:content,name:row.display_name,persona:row.persona,scene})){if(event.provider){await send(event);continue}answer+=event.delta;await send(event)}
       if(!answer)throw Error('Empty reply');await sql`INSERT INTO messages(conversation_id,role,content,request_id) VALUES(${id},'assistant',${answer},${requestId}) ON CONFLICT (conversation_id,request_id,role) DO NOTHING`;await send({done:true})}finally{clearTimeout(timer);await release()}},ctx);
    }catch(e){await release();throw e}
   }
@@ -218,4 +284,4 @@ export default {async fetch(req,env,ctx){const url=new URL(req.url);if(url.pathn
   return await bridgeStub(env).fetch('http://local-bridge/pair/exchange',{method:'POST',headers:{'Content-Type':'application/json'},body:raw});
  }catch{return json({error:'Local connector unavailable'},503)}
 }if(!env.DATABASE_URL||!env.SESSION_SECRET){return json({error:'Service temporarily unavailable. Please try again later.'},503)}try{const sql=neon(env.DATABASE_URL);
- const {owner:guest,header}=await identity(req,env);const account=await sessionAccount(sql,cookies(req).elsewhere_account);const owner=account?.id||guest;const admin=await adminAuth(req,env,guest);let res=await handle(req,env,ctx,sql,owner,admin,path,guest,account);if(header)res=immutableResponse(res,{'Set-Cookie':header});return res}catch(e){return json({error:e instanceof HttpError?e.message:'Service temporarily unavailable'},e instanceof HttpError?e.status:503)}}};
+ const {owner:guest,header}=await identity(req,env);const account=await sessionAccount(sql,cookies(req).elsewhere_account);const owner=account?.id||guest;const admin=!account?.google_sub&&await adminAuth(req,env,guest);let res=await handle(req,env,ctx,sql,owner,admin,path,guest,account);if(header)res=immutableResponse(res,{'Set-Cookie':header});return res}catch(e){return json({error:e instanceof HttpError?e.message:'Service temporarily unavailable'},e instanceof HttpError?e.status:503)}}};

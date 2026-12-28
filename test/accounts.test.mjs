@@ -54,5 +54,6 @@ test('suspend/reactivate revokes prior sessions and permanent deletion requires 
  await setSuspension(sql,'new_user',false);assert.deepEqual(values,[false,'new_user']);
  assert.equal(await setSuspension(()=>{throw Error('must not query')},'new_user','yes'),null);
  assert.equal(await deleteAccount(()=>{throw Error('must not query')},'new_user','wrong'),null);
- const deleted=await deleteAccount(sql,'new_user','new_user');assert.equal(deleted.deleted_conversations,1);assert.match(query,/DELETE FROM app_users/);assert.match(query,/DELETE FROM conversations c USING removed r WHERE c.owner_id=r.id/);assert.deepEqual(values,['new_user']);
+ const queries=[];const tx=(s,...v)=>({text:s.join('?'),values:v});tx.transaction=async statements=>{queries.push(...statements);return [[{id:'user-id'}],[{id:'chat-id'}],[],[],[],[{username:'new_user'}]]};
+ const deleted=await deleteAccount(tx,'new_user','new_user');assert.equal(deleted.deleted_conversations,1);assert.match(queries[5].text,/DELETE FROM app_users/);assert.match(queries[1].text,/DELETE FROM conversations WHERE owner_id=/);assert.match(queries[3].text,/DELETE FROM persona_versions/);assert.deepEqual(queries[5].values,['new_user']);
 });

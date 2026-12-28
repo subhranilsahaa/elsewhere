@@ -16,13 +16,13 @@ export const sessionCookie=(token,age=SESSION_SECONDS)=>'elsewhere_account='+tok
 export async function sessionAccount(sql,token){
  if(!validSession(token))return null;
  const digest=await tokenDigest(token);
- const [row]=await sql`SELECT u.id,u.username,u.auth_version,u.must_change_password FROM app_sessions s JOIN app_users u ON s.user_id=u.id AND s.auth_version=u.auth_version WHERE s.token_digest=${digest} AND s.expires_at>now() AND NOT u.suspended`;
+ const [row]=await sql`SELECT u.id,u.username,u.auth_version,u.must_change_password,u.google_sub,u.google_email FROM app_sessions s JOIN app_users u ON s.user_id=u.id AND s.auth_version=u.auth_version WHERE s.token_digest=${digest} AND s.expires_at>now() AND NOT u.suspended`;
  return row||null;
 }
 export async function verifyCredentials(sql,username,password){
  if(!validUsername(username)||!validPassword(password))return null;
  // Unknown users still incur a bcrypt operation to reduce timing differences.
- const [row]=await sql`WITH candidate AS (SELECT id,username,auth_version,must_change_password,password_hash FROM app_users WHERE username=${username} AND NOT suspended)
+ const [row]=await sql`WITH candidate AS (SELECT id,username,auth_version,must_change_password,password_hash FROM app_users WHERE username=${username} AND google_sub IS NULL AND NOT suspended)
  SELECT id,username,auth_version,must_change_password,
  crypt(${password},coalesce(password_hash,'$2a$12$abcdefghijklmnopqrstuu'))=coalesce(password_hash,'invalid') AS verified FROM (SELECT 1) AS singleton LEFT JOIN candidate ON true`;
  return row?.id&&row.verified?row:null;
@@ -37,7 +37,7 @@ export async function endSession(sql,token){
  if(validSession(token))await sql`DELETE FROM app_sessions WHERE token_digest=${await tokenDigest(token)}`;
 }
 export async function changePassword(sql,account,current,password){
- if(!validPassword(current)||!validNewPassword(password)||current===password)return null;
+ if(account.google_sub||!validPassword(current)||!validNewPassword(password)||current===password)return null;
  const [row]=await sql`UPDATE app_users SET password_hash=crypt(${password},gen_salt('bf',12)),auth_version=auth_version+1,must_change_password=false,updated_at=now() WHERE id=${account.id} AND auth_version=${account.auth_version} AND NOT suspended AND password_hash=crypt(${current},password_hash) RETURNING id,username,auth_version,must_change_password`;
  return row||null;
 }
@@ -49,7 +49,7 @@ export async function createAccount(sql,username,password){
 export async function resetPassword(sql,username,customPassword){
  if(!validUsername(username)||customPassword!==undefined&&!validNewPassword(customPassword))return null;
  const password=customPassword===undefined?temporaryPassword():customPassword;
- const [row]=await sql`WITH changed AS (UPDATE app_users SET password_hash=crypt(${password},gen_salt('bf',12)),auth_version=auth_version+1,must_change_password=false,updated_at=now() WHERE username=${username} RETURNING id,username), revoked AS (DELETE FROM app_sessions s USING changed c WHERE s.user_id=c.id RETURNING s.user_id) SELECT username FROM changed`;
+ const [row]=await sql`WITH changed AS (UPDATE app_users SET password_hash=crypt(${password},gen_salt('bf',12)),auth_version=auth_version+1,must_change_password=false,updated_at=now() WHERE username=${username} AND google_sub IS NULL RETURNING id,username), revoked AS (DELETE FROM app_sessions s USING changed c WHERE s.user_id=c.id RETURNING s.user_id) SELECT username FROM changed`;
  return row?{username:row.username,...(customPassword===undefined?{temporaryPassword:password}:{})}:null;
 }
 export async function setSuspension(sql,username,suspended){
@@ -59,9 +59,21 @@ export async function setSuspension(sql,username,suspended){
 }
 export async function deleteAccount(sql,username,confirmation){
  if(!validUsername(username)||confirmation!==username)return null;
- // Sessions cascade; owned conversations and their messages/state are removed atomically.
- const [row]=await sql`WITH removed AS (DELETE FROM app_users WHERE username=${username} RETURNING id,username), chats AS (DELETE FROM conversations c USING removed r WHERE c.owner_id=r.id RETURNING c.id) SELECT username,(SELECT count(*)::int FROM chats) AS deleted_conversations FROM removed`;
+ // Lock the account, then remove private characters and their version dependencies.
+ const result=await sql.transaction([
+  sql`SELECT id FROM app_users WHERE username=${username} FOR UPDATE`,
+  sql`DELETE FROM conversations WHERE owner_id=(SELECT id FROM app_users WHERE username=${username}) RETURNING id`,
+  sql`UPDATE characters SET active_persona_version_id=NULL WHERE private_owner_id=(SELECT id FROM app_users WHERE username=${username})`,
+  sql`DELETE FROM persona_versions WHERE character_id IN (SELECT id FROM characters WHERE private_owner_id=(SELECT id FROM app_users WHERE username=${username}))`,
+  sql`DELETE FROM characters WHERE private_owner_id=(SELECT id FROM app_users WHERE username=${username})`,
+  sql`DELETE FROM app_users WHERE username=${username} RETURNING username`
+ ]);
+ return result[5][0]?{username:result[5][0].username,deleted_conversations:result[1].length}:null;
+}
+export async function googleAccount(sql,identity){
+ const username='g_'+(await tokenDigest(identity.sub)).slice(0,36);
+ const [row]=await sql`INSERT INTO app_users(username,password_hash,must_change_password,google_sub,google_email) VALUES(${username},crypt(${temporaryPassword()},gen_salt('bf',12)),false,${identity.sub},${identity.email}) ON CONFLICT(google_sub) DO UPDATE SET google_email=EXCLUDED.google_email,updated_at=now() WHERE NOT app_users.suspended RETURNING id,username,auth_version,must_change_password,google_sub,google_email`;
  return row||null;
 }
-export function publicAccount(a){return a?{username:a.username,mustChange:!!a.must_change_password}:null}
+export function publicAccount(a){return a?{username:a.username,mustChange:!!a.must_change_password,...(a.google_sub?{personal:true,displayName:a.google_email||a.username}:{})}:null}
 export const canChat=(a,admin)=>!!admin||!!a&&!a.must_change_password&&!a.suspended;

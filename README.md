@@ -61,3 +61,47 @@ These providers remain disabled until their corresponding key is set. Never expo
 
 ### Custom character avatars
 Admin Studio supports JPG, PNG, and WebP uploads up to 12 MB from a device. The browser preserves the complete image and its aspect ratio, removes source metadata by rasterizing it, and encodes a validated JPEG (up to 384 pixels on either side, 32 KB) before saving. Stock portraits are no longer displayed; characters without an upload use their initial. The current avatar is stored in the existing character record; the save/publish controls apply changes, and selecting Default removes the custom image. No database migration, external image host, or storage subscription is required. Uploaded avatars for published characters are public character metadata; do not upload private or sensitive photos. Draft avatars remain admin-only.
+
+## Personal AI / Google sign-in (BYO-AI)
+
+Google-authenticated accounts bring their own Gemini and/or Groq API keys.
+Existing username/password accounts retain the existing site-wide inference routing.
+A personal account can create private characters, chat with shared or personal
+characters, and choose its preferred connected provider and model. If that provider
+fails before a reply begins, only another connected personal provider can be used.
+No operator-owned keys, local models, gateway, or Workers AI binding are available
+to personal requests. Provider quota and optional billing are the user's responsibility.
+
+### Deployment prerequisites
+
+1. Apply `migrations/006_byo_ai.sql` to a validation database, test, then apply to the
+   Elsewhere production database **before** deploying the new Worker. Existing
+   password accounts, characters, and conversations are preserved.
+2. In Google Cloud Console's Google Auth Platform, create an External OAuth Web
+   application for Elsewhere, configure the consent screen and support contact,
+   and register this exact authorized redirect URI:
+   `https://elsewhere.subhranilsaha.workers.dev/api/auth/google/callback`.
+   Only the `openid email` scopes are requested. If the consent app is in testing
+   mode, add authorized testers; publish when ready for wider access. Google may
+   require a verified domain or additional branding setup.
+3. In Elsewhere's Cloudflare Worker Settings → Variables and Secrets, add
+   `GOOGLE_CLIENT_ID` and the encrypted secret `GOOGLE_CLIENT_SECRET`.
+   Prefer an independent random 32-byte-or-longer encrypted
+   `BYO_AI_ENCRYPTION_KEY` secret before any user connects a key. Without it,
+   a purpose-specific HKDF key is derived from `SESSION_SECRET`. **Do not rotate
+   the credential encryption secret without migrating existing ciphertext; users
+   will otherwise need to reconnect their API keys.** No secret belongs in Git
+   or the browser.
+4. Deploy, verify Google sign-in and sign-out with a test identity, then connect
+   a test provider key from [Google AI Studio](https://aistudio.google.com/apikey)
+   or [Groq Console](https://console.groq.com/keys). The key is verified against
+   the provider's model catalog and AES-GCM encrypted before saving. A Google
+   AI subscription or Google sign-in itself does not supply Gemini API quota.
+   Only models supported by the existing inference adapter are offered.
+5. Verify users cannot access each other's private characters/chats, the admin
+   studio/history cannot read Google-user private characters or chats, and
+   provider errors cannot trigger shared inference. The admin can suspend/delete
+   Google accounts; account deletion removes owned chats, bots, and keys.
+
+Google sign-in is a web feature in this release; the existing native Android
+password sign-in remains intact. No OAuth client secret is embedded in the app.
