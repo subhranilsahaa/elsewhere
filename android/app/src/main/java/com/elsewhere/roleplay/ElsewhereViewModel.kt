@@ -1,7 +1,6 @@
 package com.elsewhere.roleplay
 
 import android.app.Application
-import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -16,14 +15,14 @@ import kotlinx.coroutines.coroutineScope
 import org.json.JSONObject
 import java.util.UUID
 
-enum class Page { DISCOVER, HISTORY, CHAT, STUDIO, ACCOUNTS, ADMIN_HISTORY, CHARACTER, PROVIDERS }
+enum class Page { DISCOVER, HISTORY, CHAT, STUDIO, ACCOUNTS, ADMIN_HISTORY, CHARACTER, PROVIDERS, HELP }
 data class UiState(
     val booting: Boolean = true, val busy: Boolean = false, val status: Status? = null,
     val characters: List<Character> = emptyList(), val sessions: List<Conversation> = emptyList(),
     val page: Page = Page.DISCOVER, val chat: Conversation? = null, val edit: Character? = null,
     val error: String? = null
 )
-@Immutable data class Generation(val active: Boolean = false, val text: String = "", val label: String = "")
+data class Generation(val active: Boolean = false, val text: String = "", val label: String = "")
 
 class ElsewhereViewModel(application: Application): AndroidViewModel(application) {
     val api = ElsewhereApi(application)
@@ -85,7 +84,6 @@ class ElsewhereViewModel(application: Application): AndroidViewModel(application
         updateStatus()
     }
     fun navigate(page: Page) {
-        if (page == _state.value.page) return
         if (_generation.value.active && page != Page.CHAT) { error("Wait for the reply to finish or stop it."); return }
         if (page in listOf(Page.STUDIO,Page.ACCOUNTS,Page.ADMIN_HISTORY,Page.CHARACTER,Page.PROVIDERS) && _state.value.status?.admin != true) return
         change { it.copy(page = page, error = null) }
@@ -144,17 +142,16 @@ class ElsewhereViewModel(application: Application): AndroidViewModel(application
                         catch (e: Exception) { streamError = e.message ?: "Connection interrupted." }
                         finally { streamEnded = true }
                     }
-                    // Batch visible code points at a bounded cadence instead of publishing up to 200
-                    // snapshots per second. Only the active assistant bubble observes the text.
+                    // A dedicated state stream updates only the visible assistant bubble, not the whole chat.
                     while (!streamEnded || visible < accumulated.length) {
-                        if (visible < accumulated.length) {
-                            val available = accumulated.toString()
-                            visible = available.nextRevealOffset(visible)
+                        val available = accumulated.toString()
+                        if (visible < available.length) {
+                            visible = available.nextCodePointOffset(visible)
                             _generation.value = Generation(true, available.substring(0, visible), label)
-                            delay(16)
+                            delay(if (available.length - visible > 160) 5 else 13)
                         } else {
                             if (_generation.value.label != label) _generation.value = _generation.value.copy(label = label)
-                            delay(25)
+                            delay(16)
                         }
                     }
                 }
