@@ -48,15 +48,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          version=$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' android/app/build.gradle.kts)
+          test -n "$version"
+          apk="Elsewhere-Android-${version}-preview.apk"
           mkdir -p dist
-          cp android/app/build/outputs/apk/preview/app-preview.apk dist/Elsewhere-Android-1.1.0-preview.apk
-          (cd dist && sha256sum Elsewhere-Android-1.1.0-preview.apk > SHA256SUMS.txt)
-          tag="v1.1.0-android-preview.${GITHUB_RUN_NUMBER}"
+          cp android/app/build/outputs/apk/preview/app-preview.apk dist/"$apk"
+          (cd dist && sha256sum "$apk" > SHA256SUMS.txt)
+          tag="v${version}-android-preview.${GITHUB_RUN_NUMBER}"
           notes="Native Kotlin/Compose Android 8.0+ adaptive UI preview. Unit tests and lint passed and APK signature verified. R8-optimized, resource-shrunk, non-debuggable build. Debug-signed for private sideloading; not a production signing key. Future builds may require reinstalling. Uses the existing Elsewhere server. Device smoke testing is recommended."
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/Elsewhere-Android-1.1.0-preview.apk dist/SHA256SUMS.txt --clobber
+            gh release upload "$tag" dist/"$apk" dist/SHA256SUMS.txt --clobber
           else
-            gh release create "$tag" dist/Elsewhere-Android-1.1.0-preview.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Elsewhere Android 1.1.0 Preview (${GITHUB_RUN_NUMBER})" --notes "$notes" --prerelease
+            gh release create "$tag" dist/"$apk" dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "Elsewhere Android ${version} Preview (${GITHUB_RUN_NUMBER})" --notes "$notes" --prerelease
           fi
       - name: Upload test reports
         if: always()
