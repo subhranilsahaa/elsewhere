@@ -33,6 +33,8 @@ const firstChat=p.url();
 await p.locator('.topbar').getByRole('button',{name:'New chat'}).click();
 await p.getByRole('dialog',{name:'New chat'}).getByRole('button',{name:/Batman/}).click();
 await p.waitForURL(url=>url.href!==firstChat&&url.hash.startsWith('#chat/'));
+// The hash changes before the asynchronous route render; wait for the new chat DOM.
+await p.waitForFunction(()=>document.querySelectorAll('.message').length===1);
 assert.equal(await p.locator('.message').count(),1);
 const saved=await p.evaluate(()=>JSON.parse(localStorage.getItem('elsewhere:sessions')));
 assert.equal(saved.length,2);assert.ok(saved.some(c=>c.messages.some(m=>m.content==='I need help')));
