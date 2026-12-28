@@ -64,7 +64,7 @@ Admin Studio supports JPG, PNG, and WebP uploads up to 12 MB from a device. The 
 
 ## Personal AI / Google sign-in (BYO-AI)
 
-Google-authenticated accounts bring their own Gemini and/or Groq API keys.
+Google-authenticated accounts bring their own Gemini and/or Groq API keys, or connect OpenRouter using one-click PKCE authorization. OpenRouter keys are generated for the individual account, encrypted, and never shown to the browser. Only explicitly zero-priced text chat models ending in :free are available; requests use no-data-collection and zero-data-retention route filters. Free routes may be unavailable under those filters. Users should disable paid default plugins; provider account settings and quotas still apply. The authorization page starts with a $1 optional key spending limit, not a payment. Disconnecting removes the stored key; revoke it at https://openrouter.ai/keys as well.
 Existing username/password accounts retain the existing site-wide inference routing.
 A personal account can create private characters, chat with shared or personal
 characters, and choose its preferred connected provider and model. If that provider

@@ -17,12 +17,15 @@ try{
   else if(path==='/api/conversations'&&method==='POST'){created=b.characterId;result={conversation:{id:'new-chat',characterId:created,name:characters[0].name,updated:Date.now(),messages:[{role:'assistant',content:characters[0].persona.greeting}]}}}
   else if(path==='/api/conversations/new-chat')result={conversation:{id:'new-chat',characterId:created,name:characters[0].name,updated:Date.now(),messages:[{role:'assistant',content:characters[0].persona.greeting}]}};
   else if(path==='/api/me/ai/groq'&&method==='PUT'){assert.equal(b.key,'gsk_test_only_1234567890');connections=[{provider:'groq',model:'openai/gpt-oss-120b',models:['openai/gpt-oss-120b','openai/gpt-oss-20b']}];result={preferred:'groq',connections}}
+  else if(path==='/api/me/ai/openrouter/start'&&method==='POST')result={url:'https://openrouter.ai/auth?callback_url=mock'};
+  else if(path==='/api/me/ai/openrouter/finish'&&method==='POST'){connections.push({provider:'openrouter',model:'example/chat:free',models:['example/chat:free']});result={preferred:'groq',connections};}
   else if(path==='/api/me/ai')result={preferred:'groq',connections};
   else if(path==='/api/me/characters'&&method==='GET')result={characters};
   else if(path==='/api/me/characters'&&method==='POST'){assert.equal(b.persona.schema_version,1);assert.equal(b.persona.greeting,'Hello there.');characters=[{...b,id:'personal-1234',owned:true,visibility:'private',version:1}];result={character:characters[0]}}
   else{await route.fulfill({status:404,contentType:'application/json',body:'{"error":"Not found"}'});return}
   await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(result)});
  });
+ await page.route('https://openrouter.ai/auth?**',route=>route.fulfill({status:303,headers:{location:'http://127.0.0.1:4177/?openrouter=finish#my-ai'}}));
  await page.goto('http://127.0.0.1:4177/');
  await page.getByRole('link',{name:'Continue with Google'}).waitFor();
  assert.equal(await page.getByRole('link',{name:'Continue with Google'}).getAttribute('href'),'/api/auth/google/start');
@@ -33,6 +36,11 @@ try{
  await page.getByText('API key connected.').waitFor();
  assert.equal(await page.locator('form[data-personal-key="groq"] input').inputValue(),'');
  assert.equal(await page.locator('form[data-personal-model="groq"] select[name="model"]').inputValue(),'openai/gpt-oss-120b');
+ await page.getByRole('button',{name:'Connect OpenRouter',exact:true}).click();
+ await page.getByRole('button',{name:'Reconnect OpenRouter',exact:true}).waitFor();
+ assert.equal(await page.locator('form[data-personal-model="openrouter"] select[name="model"]').inputValue(),'example/chat:free');
+ assert.equal(await page.locator('form[data-personal-key="openrouter"]').count(),0);
+ assert.ok(!page.url().includes('openrouter=finish'));
  await page.getByRole('button',{name:'Create a character'}).click();
  await page.getByRole('button',{name:'New character'}).click();
  const form=page.locator('form[data-personal-character]');

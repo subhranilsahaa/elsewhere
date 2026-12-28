@@ -10,6 +10,9 @@ SELECT id,'groq','v1.fake.ciphertext','openai/gpt-oss-120b','["openai/gpt-oss-12
 INSERT INTO app_user_ai_keys(user_id,provider,encrypted_key,model,available_models)
 SELECT id,'groq','v1.replaced.ciphertext','openai/gpt-oss-20b','["openai/gpt-oss-120b","openai/gpt-oss-20b"]'::jsonb FROM app_users WHERE username='g_ci_test'
 ON CONFLICT(user_id,provider) DO UPDATE SET encrypted_key=EXCLUDED.encrypted_key,model=CASE WHEN EXCLUDED.available_models ? app_user_ai_keys.model THEN app_user_ai_keys.model ELSE EXCLUDED.model END,available_models=EXCLUDED.available_models,updated_at=now();
+INSERT INTO app_user_ai_keys(user_id,provider,encrypted_key,model,available_models)
+SELECT id,'openrouter','v1.openrouter.ciphertext','example/chat:free','["example/chat:free"]'::jsonb FROM app_users WHERE username='g_ci_test';
+UPDATE app_users SET preferred_ai='openrouter' WHERE username='g_ci_test';
 INSERT INTO characters(id,slug,display_name,visibility,private_owner_id)
 SELECT 'personal-test-id','personal-test-id','Test bot','draft',id FROM app_users WHERE username='g_ci_test';
 INSERT INTO persona_versions(character_id,version,schema_version,persona,compiled_prompt,created_by)
@@ -34,5 +37,5 @@ UPDATE characters SET active_persona_version_id=NULL WHERE id='personal-test-id'
 DELETE FROM persona_versions WHERE character_id='personal-test-id';
 DELETE FROM characters WHERE id='personal-test-id';
 DELETE FROM app_users WHERE username='g_ci_test';
-DO $$ BEGIN IF EXISTS(SELECT 1 FROM app_user_ai_keys WHERE encrypted_key='v1.replaced.ciphertext') THEN RAISE EXCEPTION 'Keys not removed'; END IF; END $$;
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM app_user_ai_keys WHERE encrypted_key IN ('v1.replaced.ciphertext','v1.openrouter.ciphertext')) THEN RAISE EXCEPTION 'Keys not removed'; END IF; END $$;
 ROLLBACK;

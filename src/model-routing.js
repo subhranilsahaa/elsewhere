@@ -65,3 +65,6 @@ export function providerPlan(env,mode,local={}){
   return state.entries.filter(x=>x.enabled&&x.configured&&(x.provider!=='local'||mode==='auto'));
  }catch{return []}
 }
+
+// Personal OpenRouter allowlist: actual catalog IDs only, never paid/auto/online aliases.
+export const isFreeOpenRouterModel=model=>typeof model==='string'&&model.length<=180&&/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*:free$/i.test(model);

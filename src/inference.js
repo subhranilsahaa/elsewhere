@@ -1,5 +1,5 @@
 import {bridgeStub} from './local-bridge.js';
-import {MODEL,GROQ_MODEL,GROQ_QWEN_MODEL,GROQ_MODELS,CLOUD_MODELS,GEMINI_FLASH_LITE_MODEL,GEMINI_MODELS} from './model-routing.js';
+import {MODEL,GROQ_MODEL,GROQ_QWEN_MODEL,GROQ_MODELS,CLOUD_MODELS,GEMINI_FLASH_LITE_MODEL,GEMINI_MODELS,isFreeOpenRouterModel} from './model-routing.js';
 export {MODEL,GROQ_MODEL,GROQ_QWEN_MODEL,GROQ_MODELS,CLOUD_MODELS,GEMINI_FLASH_LITE_MODEL,GEMINI_MODELS,providerPlan} from './model-routing.js';
 export const OPENROUTER_MODELS=['google/gemma-4-31b-it:free','z-ai/glm-5.3-20260816:free'];
 const extras={openrouter:OPENROUTER_MODELS,gemini:GEMINI_MODELS};
@@ -159,12 +159,15 @@ export async function* infer(env,messages,signal,options={}){
  if(options.provider==='gemini'||options.provider==='openrouter'){
   const provider=options.provider,gemini=provider==='gemini',label=gemini?'Gemini':'OpenRouter';
   const model=options.model||providerModel(env,provider),key=gemini?env.GEMINI_API_KEY:env.OPENROUTER_API_KEY;
-  if(!key||!extras[provider].includes(model))throw new Error(label+' is not configured for this model.');
+  if(!key||!(provider==='openrouter'&&env.PERSONAL_OPENROUTER===true?isFreeOpenRouterModel(model):extras[provider].includes(model)))throw new Error(label+' is not configured for this model.');
   if(gemini&&model==='gemini-3.8-flash'){yield* inferGeminiNative(env,model,messages,signal,options);return;}
   const url=gemini?'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions':'https://openrouter.ai/api/v1/chat/completions';
   const payload={model,messages,stream:true,max_tokens:Math.max(options.maxTokens||700,768),temperature:0.75,top_p:0.9};
   if(gemini)payload.reasoning_effort=model==='gemini-4-hydrogen'||model==='gemini-3.8-flash'?'low':'minimal';
-  else payload.provider={data_collection:'deny',zdr:true,max_price:{prompt:0,completion:0}};
+  else {
+   payload.provider={data_collection:'deny',zdr:true,max_price:{prompt:0,completion:0}};
+   if(env.PERSONAL_OPENROUTER===true){payload.provider.max_price.request=0;payload.plugins=['web','file-parser','auto-router'].map(id=>({id,enabled:false}));}
+  }
   const init={method:'POST',redirect:'manual',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(payload),signal};
   let response;
   try{response=await (options.fetch||fetch)(url,init)}catch{throw new Error(label+' network request failed.')}

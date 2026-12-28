@@ -1,5 +1,6 @@
 import {startGoogle,finishGoogle,googleConfigured,clearOAuthCookie} from './google-auth.js';
-import {providers,personalSettings,connectKey,personalChoice} from './personal-ai.js';
+import {startOpenRouter,stageOpenRouterCallback,finishOpenRouter,clearOpenRouterCookies} from './openrouter-auth.js';
+import {providers,personalSettings,connectKey,personalChoice,refreshPersonalModels} from './personal-ai.js';
 import {routingState,MODEL,GROQ_QWEN_MODEL} from './model-routing.js';
 import {EMOTION_VERSION,activeSceneHistory} from './emotional-engine.js';
 import {validateAvatar,customAvatarSource} from '../public/avatar-data.js';
@@ -85,8 +86,15 @@ async function saveCharacter(sql,id,c){if(id.startsWith('personal-'))fail(404,'C
  ]);return adminChar(result[3][0]);
 }
 function streamingResponse(task,ctx){const {readable,writable}=new TransformStream();const writer=writable.getWriter();const send=async obj=>{await writer.write(encoder.encode('data: '+JSON.stringify(obj)+'\n\n'))};ctx.waitUntil((async()=>{try{await task(send)}catch{try{await send({error:'Generation failed. Please try again.'})}catch{}}finally{try{await writer.close()}catch{}}})());return new Response(readable,{headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})}
+function openRouterHeaders(list,extra={}){const h=new Headers({'Cache-Control':'no-store','Referrer-Policy':'no-referrer',...extra});for(const c of list)h.append('Set-Cookie',c);return h}
 async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method=req.method;
  if(method!=='GET'&&method!=='HEAD'&&req.headers.get('Origin')!==new URL(req.url).origin)fail(403,'Invalid origin');
+ if(path==='/auth/openrouter/callback'&&method==='GET'){
+  try{
+   await rate(sql,'openrouter-callback:'+await sign(env.SESSION_SECRET,req.headers.get('CF-Connecting-IP')||'unknown'),30,600);
+   return new Response(null,{status:303,headers:openRouterHeaders(await stageOpenRouterCallback(env,req),{Location:'/?openrouter=finish#my-ai'})});
+  }catch{return new Response(null,{status:303,headers:openRouterHeaders(clearOpenRouterCookies(),{Location:'/?openrouter=error#my-ai'})});}
+ }
  if(path==='/auth/google/start'&&method==='GET'){
   if(!googleConfigured(env))fail(503,'Google sign-in is not yet configured.');
   if(account)fail(409,'Sign out before switching accounts.');
@@ -117,7 +125,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   return new Response(JSON.stringify({account:publicAccount(verified)}),{headers:h});
  }
  if(path==='/auth/logout'&&method==='POST'){
-  await endSession(sql,cookies(req).elsewhere_account);const h=new Headers({'Cache-Control':'no-store','Content-Type':'application/json'});h.append('Set-Cookie',sessionCookie('',0));h.append('Set-Cookie',cookie('elsewhere_admin','',0));return new Response(JSON.stringify({ok:true}),{headers:h});
+  await endSession(sql,cookies(req).elsewhere_account);const h=new Headers({'Cache-Control':'no-store','Content-Type':'application/json'});h.append('Set-Cookie',sessionCookie('',0));h.append('Set-Cookie',cookie('elsewhere_admin','',0));for(const c of clearOpenRouterCookies())h.append('Set-Cookie',c);return new Response(JSON.stringify({ok:true}),{headers:h});
  }
  if(path==='/auth/password'&&method==='POST'){
   if(!account)fail(401,'Sign in required');if(account.google_sub)fail(403,'Google accounts use Google sign-in.');await rate(sql,'password-change:'+account.id,8,600);
@@ -132,8 +140,25 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   if(!account?.google_sub)fail(403,'Google sign-in required.');
   const user=account.id;
   if(path==='/me/ai'&&method==='GET')return json(await personalSettings(sql,user));
-  const keyRoute=path.match(/^\/me\/ai\/(gemini|groq)$/);
-  if(keyRoute&&method==='PUT'){
+  if(path==='/me/ai/openrouter/start'&&method==='POST'){
+   await rate(sql,'personal-openrouter:'+user,12,600);
+   const result=await startOpenRouter(env,user,cookies(req).elsewhere_account);
+   return new Response(JSON.stringify({url:result.url}),{headers:openRouterHeaders(result.cookies,{'Content-Type':'application/json'})});
+  }
+  if(path==='/me/ai/openrouter/finish'&&method==='POST'){
+   const headers=openRouterHeaders(clearOpenRouterCookies(),{'Content-Type':'application/json'});
+   try{
+    await rate(sql,'personal-openrouter-finish:'+user,12,600);
+    const key=await finishOpenRouter(env,req,user,cookies(req).elsewhere_account);
+    return new Response(JSON.stringify(await connectKey(sql,env,user,'openrouter',key)),{headers});
+   }catch{return new Response(JSON.stringify({error:'OpenRouter connection failed. Authorize again; if a key was created, revoke it in your OpenRouter settings.'}),{status:400,headers});}
+  }
+  if(path==='/me/ai/openrouter/refresh'&&method==='POST'){
+   await rate(sql,'personal-openrouter-refresh:'+user,12,600);
+   try{return json(await refreshPersonalModels(sql,env,user,'openrouter'))}catch{fail(400,'Could not refresh your free models. Reconnect OpenRouter or try again later.');}
+  }
+  const keyRoute=path.match(/^\/me\/ai\/(gemini|groq|openrouter)$/);
+  if(keyRoute&&keyRoute[1]!=='openrouter'&&method==='PUT'){
    await rate(sql,'personal-keys:'+user,12,600);const b=await body(req,2048);
    try{return json(await connectKey(sql,env,user,keyRoute[1],b.key))}catch(e){fail(400,/^(Enter a valid|The provider rejected|Could not reach|Provider quota|Unable to verify|No supported)/.test(e.message)?e.message:'Could not securely connect this key. Try again.')}
   }
@@ -253,7 +278,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
     let choice=null;
     if(account?.google_sub){
      await rate(sql,'personal-minute:'+owner,40,60);
-     choice=await personalChoice(sql,env,owner);if(!choice)fail(403,'Connect your own Gemini or Groq key in My AI before chatting.');if(direct)choice=null;
+     choice=await personalChoice(sql,env,owner);if(!choice)fail(403,'Connect your own AI provider in My AI before chatting.');if(direct)choice=null;
     }else if(!direct)choice=await chooseProvider(env,sql,owner,req);
     if(direct)await rate(sql,'scene:'+owner,120,600);
     await sql`INSERT INTO messages(conversation_id,role,content,request_id) VALUES(${id},'user',${content},${requestId}) ON CONFLICT (conversation_id,request_id,role) DO NOTHING`;

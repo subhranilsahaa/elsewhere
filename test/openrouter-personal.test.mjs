@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {startOpenRouter,stageOpenRouterCallback,finishOpenRouter,OPENROUTER_CALLBACK} from '../src/openrouter-auth.js';
+import {encryptKey,personalChoice,validateProviderKey} from '../src/personal-ai.js';
+import {inferWithFallback} from '../src/inference.js';
+const env={SESSION_SECRET:'test-session-secret',BYO_AI_ENCRYPTION_KEY:'test-encryption-key',OPENROUTER_API_KEY:'operator-key',GROQ_API_KEY:'operator-groq',AI:{}};
+const validKey='sk-or-v1-'+'a'.repeat(64),model='example/free-chat:free';
+const cookiePart=c=>c.split(';')[0];
+test('OpenRouter PKCE connects only the original user and session; no key or verifier in authorization URL',async()=>{
+ const start=await startOpenRouter(env,'user-a','session-a'),url=new URL(start.url),state=url.searchParams.get('state');
+ assert.equal(url.origin,'https://openrouter.ai');assert.equal(url.pathname,'/auth');assert.equal(url.searchParams.get('callback_url'),OPENROUTER_CALLBACK);assert.equal(url.searchParams.get('code_challenge_method'),'S256');
+ assert.match(start.cookies[0],/Secure; HttpOnly; SameSite=Lax/);assert.match(start.cookies[0],/Max-Age=600/);
+ const req=(stateArg,cookie=start.cookies[0])=>new Request(OPENROUTER_CALLBACK+'?code=example-code-123&state='+stateArg,{headers:{Cookie:cookiePart(cookie)}});
+ await assert.rejects(stageOpenRouterCallback(env,req('wrong')));
+ await assert.rejects(stageOpenRouterCallback({...env,SESSION_SECRET:'other'},req(state)));
+ const pending=await stageOpenRouterCallback(env,req(state));assert.match(pending[0],/Max-Age=0/);assert.match(pending[1],/HttpOnly; SameSite=Strict/);
+ const finish=new Request('https://elsewhere.subhranilsaha.workers.dev/api/me/ai/openrouter/finish',{method:'POST',headers:{Cookie:cookiePart(pending[1])}});
+ let calls=0;
+ const exchange=async(u,i)=>{calls++;assert.equal(u,'https://openrouter.ai/api/v1/auth/keys');assert.equal(i.redirect,'manual');const b=JSON.parse(i.body);assert.equal(b.code,'example-code-123');assert.equal(b.code_challenge_method,'S256');assert.equal(Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(b.code_verifier))).toString('base64url'),url.searchParams.get('code_challenge'));assert.ok(!start.url.includes(b.code_verifier));return Response.json({key:validKey});};
+ await assert.rejects(finishOpenRouter(env,finish,'user-b','session-a',exchange));
+ await assert.rejects(finishOpenRouter(env,finish,'user-a','session-b',exchange));
+ assert.equal(calls,0);
+ assert.equal(await finishOpenRouter(env,finish,'user-a','session-a',exchange),validKey);assert.equal(calls,1);
+ await assert.rejects(finishOpenRouter(env,finish,'user-a','session-a',async()=>Response.json({key:'invalid'})));
+});
+test('OpenRouter catalog accepts only explicit zero-priced text chat models with :free suffix',async()=>{
+ const entry=(id,pricing={prompt:'0',completion:'0'},architecture={input_modalities:['text'],output_modalities:['text']})=>({id,pricing,architecture,context_length:8192});
+ const seen=[];
+ const fetcher=async(url,init)=>{seen.push(url);assert.equal(init.headers.Authorization,'Bearer '+validKey);assert.equal(init.redirect,'manual');return Response.json(url.endsWith('/key')?{data:{}}:{data:[entry(model),entry('example/paid'),entry('example/billed:free',{prompt:'0',completion:'0.01'}),entry('example/requestfee:free',{prompt:'0',completion:'0',request:'1'}),entry('example/blank:free',{prompt:'',completion:'0'}),entry('example/image:free',undefined,{input_modalities:['image'],output_modalities:['image']})]})};
+ assert.deepEqual(await validateProviderKey('openrouter',validKey,fetcher),[model]);assert.deepEqual(seen,['https://openrouter.ai/api/v1/key','https://openrouter.ai/api/v1/models']);
+});
+test('Personal OpenRouter inference never uses paid models or the operator quota and falls back to own Groq only',async()=>{
+ const groqKey='gsk_test_personal_0000000000000';
+ const rows=[{provider:'openrouter',model,available_models:[model],encrypted_key:await encryptKey(env,'a','openrouter',validKey)},{provider:'groq',model:'openai/gpt-oss-120b',available_models:['openai/gpt-oss-120b'],encrypted_key:await encryptKey(env,'a','groq',groqKey)}];
+ const choice=await personalChoice(async()=>rows,env,'a');
+ assert.deepEqual(choice.inferenceEnv,{OPENROUTER_API_KEY:validKey,PERSONAL_OPENROUTER:true,GROQ_API_KEY:groqKey});
+ const urls=[],fetcher=async(u,i)=>{urls.push(u);if(u.includes('openrouter.ai')){assert.equal(i.headers.Authorization,'Bearer '+validKey);const p=JSON.parse(i.body);assert.equal(p.model,model);assert.deepEqual(p.provider.max_price,{prompt:0,completion:0,request:0});assert.equal(p.provider.zdr,true);assert.equal(p.provider.data_collection,'deny');return new Response(null,{status:429})}assert.equal(i.headers.Authorization,'Bearer '+groqKey);return new Response('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}})};
+ let out='';for await(const x of inferWithFallback(choice.inferenceEnv,[{role:'user',content:'Hi'}],undefined,choice,{fetch:fetcher}))out+=x.delta||'';
+ assert.equal(out,'Hi');assert.deepEqual(urls,['https://openrouter.ai/api/v1/chat/completions','https://api.groq.com/openai/v1/chat/completions']);
+ assert.equal(await personalChoice(async()=>rows,env,'b'),null);assert.equal(await personalChoice(async()=>[{...rows[0],model:'example/paid',available_models:['example/paid']}],env,'a'),null);
+});

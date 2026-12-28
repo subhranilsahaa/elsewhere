@@ -1,6 +1,6 @@
 import {parsePersonaInput} from './persona-schema.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const labels={gemini:'Google Gemini',groq:'Groq'};
+const labels={gemini:'Google Gemini',groq:'Groq',openrouter:'OpenRouter'};
 const links={gemini:'https://aistudio.google.com/apikey',groq:'https://console.groq.com/keys'};
 const basicPersona=(name,universe,personality,greeting)=>({schema_version:1,identity:name,aliases:[],universe:universe||'Original roleplay setting',timeline:'Initial scene begins with the greeting.',motivations:[],values:[],traits:[],nuance:personality,speech_style:'Speak naturally in the voice of the character, matching their personality, situation and mood.',behavioral_rules:[personality],relationships:[],experiences:[],precedents:[],world_knowledge:'Use the established scene and character information.',greeting,knowledge_boundaries:'Only know what the character would know. Do not invent facts or the participant’s actions.',tags:[]});
 export const personalPage=page=>'<div class="page personal-page"><div class="section-head" style="margin-top:0"><div><h2>'+ (page==='my-ai'?'My AI':'My characters')+'</h2><p>'+(page==='my-ai'?'Connect your own provider accounts to use your own API quota.':'Create private characters and start your own stories.')+'</p></div></div><section id="personal-content" aria-live="polite"><div class="empty loading">Loading…</div></section></div>';
@@ -13,18 +13,37 @@ export async function initPersonal({page,api,toast,onSettings,onCharacters}){
   const draw=settings=>{
    if(!connected())return;
    onSettings(settings);
-   root.innerHTML='<div class="errors" id="personal-error" hidden role="alert"></div><div class="personal-note">Your keys are encrypted and never shown again. Requests use your own provider projects, which may incur charges if billing is enabled. Your chats and character instructions are sent to the connected provider you choose; Elsewhere will never use the operator’s quota as a fallback.</div><div class="personal-provider-grid">'+['gemini','groq'].map(provider=>{
+   root.innerHTML='<div class="errors" id="personal-error" hidden role="alert"></div><div class="personal-note">Your keys are encrypted and never shown again. Requests use your own provider projects, which may incur charges if billing is enabled. Your chats and character instructions are sent to the connected provider you choose; Elsewhere will never use the operator’s quota as a fallback.</div><div class="personal-provider-grid">'+['gemini','groq','openrouter'].map(provider=>{
     const connection=settings.connections.find(c=>c.provider===provider);
-    return '<section class="panel personal-provider"><div class="section-head"><h3>'+labels[provider]+'</h3><span class="status">'+(connection?'Connected':'Not connected')+'</span></div><a class="personal-link" target="_blank" rel="noopener noreferrer" href="'+links[provider]+'">Get your '+labels[provider]+' API key ↗</a><form data-personal-key="'+provider+'"><div class="field"><label>API key</label><input type="password" autocomplete="off" spellcheck="false" autocapitalize="none" name="key" maxlength="512" required placeholder="'+(connection?'Paste a replacement key':'Paste your API key')+'"></div><button type="submit" class="btn primary">'+(connection?'Replace key':'Connect')+'</button></form>'+(connection?'<form class="personal-model" data-personal-model="'+provider+'"><div class="field"><label>Model</label><select name="model">'+connection.models.map(m=>'<option value="'+esc(m)+'"'+(m===connection.model?' selected':'')+'>'+esc(m)+'</option>').join('')+'</select></div><div class="field"><label>Use first</label><select name="preferred">'+settings.connections.map(c=>'<option value="'+esc(c.provider)+'"'+(c.provider===settings.preferred?' selected':'')+'>'+esc(labels[c.provider])+'</option>').join('')+'</select></div><div class="form-actions"><button type="submit" class="btn">Save settings</button><button type="button" class="btn ghost" data-disconnect="'+provider+'">Disconnect</button></div></form>':'')+'</section>';
-   }).join('')+'</div>'+(settings.connections.length?'<div class="form-actions"><button class="btn primary" data-go="my-characters">Create a character</button><button class="btn ghost" data-go="discover">Explore shared characters</button></div>':'<p class="personal-note">Create a key in either provider’s console, then copy it above. You only need one connected provider. Signing in with Google does not itself grant Gemini API quota.</p>');
+    const controls=provider==='openrouter'?'<p class="personal-note">Authorize your OpenRouter account in one step. Only free model routes are requested, with privacy filtering. Disable paid default plugins in your OpenRouter settings.</p><div class="form-actions"><button class="btn primary" data-connect-openrouter>'+ (connection?'Reconnect OpenRouter':'Connect OpenRouter')+'</button>'+(connection?'<button class="btn ghost" data-refresh-openrouter>Refresh models</button>':'')+'</div><a class="personal-link" target="_blank" rel="noopener noreferrer" href="https://openrouter.ai/keys">Manage or revoke OpenRouter keys ↗</a>':'<a class="personal-link" target="_blank" rel="noopener noreferrer" href="'+links[provider]+'">Get your '+labels[provider]+' API key ↗</a><form data-personal-key="'+provider+'"><div class="field"><label>API key</label><input type="password" autocomplete="off" spellcheck="false" autocapitalize="none" name="key" maxlength="512" required placeholder="'+(connection?'Paste a replacement key':'Paste your API key')+'"></div><button type="submit" class="btn primary">'+(connection?'Replace key':'Connect')+'</button></form>';
+    return '<section class="panel personal-provider"><div class="section-head"><h3>'+labels[provider]+'</h3><span class="status">'+(connection?'Connected':'Not connected')+'</span></div>'+controls+(connection?'<form class="personal-model" data-personal-model="'+provider+'"><div class="field"><label>Model</label><select name="model">'+connection.models.map(m=>'<option value="'+esc(m)+'"'+(m===connection.model?' selected':'')+'>'+esc(m)+'</option>').join('')+'</select></div><div class="field"><label>Use first</label><select name="preferred">'+settings.connections.map(c=>'<option value="'+esc(c.provider)+'"'+(c.provider===settings.preferred?' selected':'')+'>'+esc(labels[c.provider])+'</option>').join('')+'</select></div><div class="form-actions"><button type="submit" class="btn">Save settings</button><button type="button" class="btn ghost" data-disconnect="'+provider+'">Disconnect</button></div></form>':'')+'</section>';
+   }).join('')+'</div>'+(settings.connections.length?'<div class="form-actions"><button class="btn primary" data-go="my-characters">Create a character</button><button class="btn ghost" data-go="discover">Explore shared characters</button></div>':'<p class="personal-note">Authorize OpenRouter directly or create and paste a Gemini or Groq API key. You only need one connected provider. Signing in with Google does not itself grant Gemini API quota.</p>');
   };
-  try{draw(await api('/me/ai'))}catch(e){showError(e)}
+  const callback=new URL(location.href),marker=callback.searchParams.get('openrouter');
+  if(marker){callback.searchParams.delete('openrouter');history.replaceState(null,'',callback.pathname+callback.search+callback.hash);}
+  try{
+   if(marker==='finish'){try{draw(await api('/me/ai/openrouter/finish',{method:'POST'}));toast('OpenRouter connected.')}catch(err){draw(await api('/me/ai'));showError(err)}}
+   else{draw(await api('/me/ai'));if(marker==='error')showError(new Error('OpenRouter authorization was cancelled or expired. Try connecting again.'));}
+  }catch(e){showError(e)}
+
   root.addEventListener('submit',async e=>{
    e.preventDefault();setError();const form=e.target,button=form.querySelector('button[type=submit]');if(!button)return;button.disabled=true;
    try{if(form.dataset.personalKey){const key=form.elements.key.value.trim();form.elements.key.value='';draw(await api('/me/ai/'+form.dataset.personalKey,{method:'PUT',body:JSON.stringify({key})}));toast('API key connected.')}
    else if(form.dataset.personalModel){draw(await api('/me/ai',{method:'PUT',body:JSON.stringify({provider:form.dataset.personalModel,model:form.elements.model.value,preferred:form.elements.preferred.value})}));toast('Model settings saved.')}}catch(err){showError(err)}finally{button.disabled=false}
   });
-  root.addEventListener('click',async e=>{const b=e.target.closest('[data-disconnect]');if(!b||!confirm('Disconnect this API key? Your chats will be kept.'))return;b.disabled=true;setError();try{draw(await api('/me/ai/'+b.dataset.disconnect,{method:'DELETE'}));toast('Key disconnected.')}catch(err){showError(err)}finally{b.disabled=false}});
+  root.addEventListener('click',async e=>{
+   const b=e.target.closest('[data-disconnect],[data-connect-openrouter],[data-refresh-openrouter]');if(!b)return;
+   if(b.dataset.disconnect&&!confirm(b.dataset.disconnect==='openrouter'?'Disconnect OpenRouter? Chats will be kept. You can also revoke its key on OpenRouter.':'Disconnect this API key? Your chats will be kept.'))return;
+   b.disabled=true;setError();
+   try{
+    if(b.hasAttribute('data-connect-openrouter')){
+     const result=await api('/me/ai/openrouter/start',{method:'POST'}),url=new URL(result.url);
+     if(url.origin!=='https://openrouter.ai'||url.pathname!=='/auth')throw Error('Invalid authorization link.');
+     location.assign(url.href);
+    }else if(b.hasAttribute('data-refresh-openrouter')){draw(await api('/me/ai/openrouter/refresh',{method:'POST'}));toast('Free models refreshed.');}
+    else{draw(await api('/me/ai/'+b.dataset.disconnect,{method:'DELETE'}));toast('Key disconnected.');}
+   }catch(err){showError(err)}finally{b.disabled=false}
+  });
   return;
  }
  let characters=[],editing=null;
