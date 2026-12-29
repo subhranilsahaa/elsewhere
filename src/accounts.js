@@ -75,5 +75,16 @@ export async function googleAccount(sql,identity){
  const [row]=await sql`INSERT INTO app_users(username,password_hash,must_change_password,google_sub,google_email) VALUES(${username},crypt(${temporaryPassword()},gen_salt('bf',12)),false,${identity.sub},${identity.email}) ON CONFLICT(google_sub) DO UPDATE SET google_email=EXCLUDED.google_email,updated_at=now() WHERE NOT app_users.suspended RETURNING id,username,auth_version,must_change_password,google_sub,google_email`;
  return row||null;
 }
-export function publicAccount(a){return a?{username:a.username,mustChange:!!a.must_change_password,...(a.google_sub?{personal:true,displayName:a.google_email||a.username}:{})}:null}
+// The operator may pin one already verified Google identity in Worker secrets.
+ // Both the immutable subject digest and its exact verified email must match.
+ // Missing or malformed configuration fails closed; never derive roles from client data.
+export async function googleAdmin(account,env){
+ if(!account?.google_sub||typeof account.google_sub!=='string'||account.suspended||account.must_change_password||typeof account.google_email!=='string')return false;
+ try{
+  const config=JSON.parse(env.GOOGLE_ADMIN_IDENTITY||'null');
+  if(typeof config?.email!=='string'||!config.email||typeof config.subjectSha256!=='string'||!/^[0-9a-f]{64}$/.test(config.subjectSha256))return false;
+  return account.google_email.toLowerCase()===config.email.toLowerCase()&&await tokenDigest(account.google_sub)===config.subjectSha256;
+ }catch{return false;}
+}
+export function publicAccount(a,admin=false){return a?{username:a.username,mustChange:!!a.must_change_password,...(a.google_sub?{google:true,personal:!admin,displayName:a.google_email||a.username}:{})}:null}
 export const canChat=(a,admin)=>!!admin||!!a&&!a.must_change_password&&!a.suspended;

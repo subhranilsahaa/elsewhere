@@ -10,7 +10,7 @@ Deploy the isolated Worker with `npx wrangler deploy` using the included config.
 Two demonstration characters are included. The fictional Batman record is a short original illustrative characterization, not an official persona or reproduction of a published script. Gayman is a new fictional superhero. Portraits are generated illustrations.
 
 ## Live mode and architecture
-The isolated Neon project is initialized with migrations in migrations/ (schema-validation branch first, then production). Set Worker secrets **DATABASE_URL**, **SESSION_SECRET** (at least 32 random bytes), and **ADMIN_KEY** (strong operator-chosen key) in Cloudflare's secret settings. Never commit them. Use the project's pooled PostgreSQL URL. A missing database or session secret returns 503 in deployed mode. Demo mode exists only on the explicitly local development server. A configured DB uses signed, HttpOnly, Secure same-site cookies for anonymous sessions; Guest ownership was used in the earlier prototype; this deployment requires an operator-provisioned account or the separate administrator session. Admin uses a server-verified key plus an expiring signed admin cookie; it is not a multi-admin identity provider yet. Open /admin for the separate operator login; the public navigation does not expose admin controls. Rotate ADMIN_KEY from Worker settings; remove access by removing that binding. Use a different SESSION_SECRET to invalidate sessions; this makes old anonymous chats inaccessible from browsers.
+The isolated Neon project is initialized with migrations in migrations/ (schema-validation branch first, then production). Set Worker secrets **DATABASE_URL**, **SESSION_SECRET** (at least 32 random bytes), and **ADMIN_KEY** (strong operator-chosen key) in Cloudflare's secret settings. Never commit them. Use the project's pooled PostgreSQL URL. A missing database or session secret returns 503 in deployed mode. Demo mode exists only on the explicitly local development server. A configured DB uses signed, HttpOnly, Secure same-site cookies for anonymous sessions; Guest ownership was used in the earlier prototype; this deployment requires an operator-provisioned account or the separate administrator session. Admin uses a server-verified key plus an expiring signed admin cookie, or the explicitly pinned Google operator identity described below. Open /admin for the separate operator login; the public navigation does not expose admin controls. Rotate ADMIN_KEY from Worker settings; remove access by removing that binding. Use a different SESSION_SECRET to invalidate sessions; this makes old anonymous chats inaccessible from browsers.
 
 Worker endpoints use parameterized Neon HTTP queries, server-side authorization, limit checks, version-pinned conversations, request IDs, bounded recent history, and compact older-message context. The memory compactor is extractive, not an extra paid LLM. Character data is not leaked by public discovery endpoints; development fixtures are excluded from the deployed static assets. The Workers AI adapter provides a streaming fallback (default @cf/google/gemma-4-26b-a4b-it); CLOUDFLARE_MODEL can override it. It emits only response text, not reasoning deltas. No keys are sent to clients. Quota caps are deliberately conservative (limits on anonymous session, IP hash, and global daily usage). Cloudflare model and plan limits remain authoritative.
 
@@ -120,3 +120,19 @@ after managing them. No OAuth client secret is embedded in the app.
 The separate Help assistant is available on username/Google login, My AI and the sidebar (also native Android). It uses only the operator's Groq GPT-OSS 20B or Gemini Flash-Lite credentials, never the user's BYO-AI keys. It receives a short bounded support context with no account data, roleplay history or tools. Recognizable credential formats are rejected before inference; never enter any sensitive credentials in support. It does not persist help messages in the conversation database. Rate guards limit support to 3 guest or 10 signed-in questions per day, 12 per IP, 5 per minute globally and 40 per day globally, in addition to shared model limits. This may be adjusted by a future code deploy. The static setup guide is available even if AI quota is exhausted.
 
 The independent fan-content/copyright notice is available at /rights.html. It explains the unofficial nature of the experience, ownership, authorized uploads and reporting concerns without promising immunity from rights claims.
+
+### Optional Google administrator
+
+In Cloudflare Worker Settings → Variables and Secrets, configure **GOOGLE_ADMIN_IDENTITY**
+as an encrypted secret containing a JSON object with `email` and `subjectSha256`.
+Use the exact previously verified Google email and the SHA-256 digest (64 lowercase
+hex characters) of its immutable `app_users.google_sub` from the production database.
+Both must match a valid, active account session. Do not commit the actual value or
+accept these fields from a client. No migration is required. The administrator uses
+the operator's inference routes and has the same Studio access as the existing
+admin-key login. Other Google accounts retain personal-only permissions and provider
+quota. Removing this secret revokes the Google role without deleting the account.
+The existing admin key remains a recovery method. Signing out of Google administrator
+mode ends the account session, including on Android. Account-owned chat history is
+separate from legacy guest/admin-key browser chats; no automatic ownership transfer
+takes place.

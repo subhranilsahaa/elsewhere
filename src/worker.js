@@ -7,7 +7,7 @@ import {providers,personalSettings,connectKey,personalChoice,refreshPersonalMode
 import {routingState,MODEL,GROQ_QWEN_MODEL} from './model-routing.js';
 import {EMOTION_VERSION,activeSceneHistory} from './emotional-engine.js';
 import {validateAvatar,customAvatarSource} from '../public/avatar-data.js';
-import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,createAccount,setSuspension,deleteAccount,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat,googleAccount} from './accounts.js';
+import {sessionAccount,sessionCookie,verifyCredentials,createSession,endSession,changePassword,resetPassword,createAccount,setSuspension,deleteAccount,normalizeUsername,validUsername,validPassword,validNewPassword,publicAccount,canChat,googleAccount,googleAdmin} from './accounts.js';
 import {neon} from '@neondatabase/serverless';
 import {validatePersona,compilePersona,boundedHistory,compactMemory} from './persona.js';
 import {advanceSceneState,sceneContext,sceneReply,roleplayHistory,roleplayEvents,CONDITION_VERSION} from './continuity.js';
@@ -90,7 +90,7 @@ async function saveCharacter(sql,id,c){if(id.startsWith('personal-'))fail(404,'C
 }
 function streamingResponse(task,ctx){const {readable,writable}=new TransformStream();const writer=writable.getWriter();const send=async obj=>{await writer.write(encoder.encode('data: '+JSON.stringify(obj)+'\n\n'))};ctx.waitUntil((async()=>{try{await task(send)}catch{try{await send({error:'Generation failed. Please try again.'})}catch{}}finally{try{await writer.close()}catch{}}})());return new Response(readable,{headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})}
 function openRouterHeaders(list,extra={}){const h=new Headers({'Cache-Control':'no-store','Referrer-Policy':'no-referrer',...extra});for(const c of list)h.append('Set-Cookie',c);return h}
-async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method=req.method;const access=characterAccess(account,admin);
+async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method=req.method;const access=characterAccess(account,admin),personal=!!account?.google_sub&&!admin;
  if(method!=='GET'&&method!=='HEAD'&&req.headers.get('Origin')!==new URL(req.url).origin)fail(403,'Invalid origin');
  if(path==='/help'&&method==='POST'){
   let messages;try{messages=helpMessages(await body(req,12000))}catch(e){fail(e.status||400,e.message)}
@@ -142,7 +142,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
     h.set('X-Content-Type-Options','nosniff');
     return new Response(androidReturnPage(challenge,ticket),{headers:h});
    }
-   const token=await createSession(sql,user);h.append('Set-Cookie',sessionCookie(token));h.append('Set-Cookie',cookie('elsewhere_admin','',0));h.set('Location','/#my-ai');
+   const token=await createSession(sql,user);h.append('Set-Cookie',sessionCookie(token));h.append('Set-Cookie',cookie('elsewhere_admin','',0));h.set('Location',await googleAdmin(user,env)?'/admin':'/#my-ai');
   }catch{
    if(challenge){
     h.set('Content-Type','text/html; charset=utf-8');h.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
@@ -160,7 +160,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   try{
    const user=await redeemAndroidTicket(sql,env,b.ticket,b.verifier),token=await createSession(sql,user);
    const h=new Headers({'Cache-Control':'no-store','Content-Type':'application/json'});h.append('Set-Cookie',sessionCookie(token));h.append('Set-Cookie',cookie('elsewhere_admin','',0));
-   return new Response(JSON.stringify({account:publicAccount(user)}),{headers:h});
+   return new Response(JSON.stringify({account:publicAccount(user,await googleAdmin(user,env))}),{headers:h});
   }catch{fail(401,'App sign-in expired or invalid. Try Continue with Google again.');}
  }
  if(path==='/auth/login'&&method==='POST'){
@@ -184,8 +184,8 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   const changed=await changePassword(sql,account,b.current,b.password);if(!changed)fail(401,'Current password is incorrect or the account changed.');
   const token=await createSession(sql,changed);return json({account:publicAccount(changed)},200,{'Set-Cookie':sessionCookie(token)});
  }
- if(path==='/status'&&method==='GET'&&account?.google_sub){const settings=await personalSettings(sql,account.id),primary=settings.connections.find(c=>c.provider===settings.preferred)||settings.connections[0];return json({database:true,account:publicAccount(account),accountRequired:true,googleConfigured:googleConfigured(env),inference:!!primary,admin:false,model:primary?.model||'',providerMode:'personal',primaryProvider:primary?.provider||null});}
- if(path==='/status'&&method==='GET'){const local=await localStatus(env),mode=inferenceMode(env,local),providers=providerPlan(env,mode,{...local,busy:false});return json({database:true,googleConfigured:googleConfigured(env),account:publicAccount(account),accountRequired:true,inference:!!providers.length,admin,model:providers[0]?.model||'',providerMode:mode,primaryProvider:providers[0]?.provider||null,...cloudSettings(env),localOnline:local.online,localModel:local.model,...(admin?{localPaired:!!local.paired}: {})});}
+ if(path==='/status'&&method==='GET'&&personal){const settings=await personalSettings(sql,account.id),primary=settings.connections.find(c=>c.provider===settings.preferred)||settings.connections[0];return json({database:true,account:publicAccount(account),accountRequired:true,googleConfigured:googleConfigured(env),inference:!!primary,admin:false,model:primary?.model||'',providerMode:'personal',primaryProvider:primary?.provider||null});}
+ if(path==='/status'&&method==='GET'){const local=await localStatus(env),mode=inferenceMode(env,local),providers=providerPlan(env,mode,{...local,busy:false});return json({database:true,googleConfigured:googleConfigured(env),account:publicAccount(account,admin),accountRequired:true,inference:!!providers.length,admin,model:providers[0]?.model||'',providerMode:mode,primaryProvider:providers[0]?.provider||null,...cloudSettings(env),localOnline:local.online,localModel:local.model,...(admin?{localPaired:!!local.paired}: {})});}
  if(path==='/characters'&&method==='GET'){const rows=await listAccessibleCharacters(sql,access);return json({characters:rows.map(publicChar)})}
  if(path.startsWith('/me/')){
   if(!account?.google_sub)fail(403,'Google sign-in required.');
@@ -247,7 +247,14 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   fail(404,'Not found');
  }
  if(path==='/admin/login'&&method==='POST'){if(account?.google_sub)fail(403,'Sign out of your Google account before using the admin area.');const ip=await sign(env.SESSION_SECRET,'ip:'+(req.headers.get('CF-Connecting-IP')||'unknown'));await rate(sql,'login:'+ip,5,600);const b=await body(req);if(!env.ADMIN_KEY||typeof b.key!=='string'||b.key.length>500||!await same(b.key,env.ADMIN_KEY))fail(401,'Invalid admin key');return json({ok:true},200,{'Set-Cookie':await adminCookie(env,guest)})}
- if(path==='/admin/logout'&&method==='POST')return json({ok:true},200,{'Set-Cookie':cookie('elsewhere_admin','',0)});
+ if(path==='/admin/logout'&&method==='POST'){
+  if(account?.google_sub&&admin){
+   await endSession(sql,cookies(req).elsewhere_account);
+   const h=new Headers({'Cache-Control':'no-store','Content-Type':'application/json'});h.append('Set-Cookie',sessionCookie('',0));h.append('Set-Cookie',cookie('elsewhere_admin','',0));for(const c of clearOpenRouterCookies())h.append('Set-Cookie',c);
+   return new Response(JSON.stringify({ok:true}),{headers:h});
+  }
+  return json({ok:true},200,{'Set-Cookie':cookie('elsewhere_admin','',0)});
+ }
  if(path.startsWith('/admin/')&&!admin)fail(403,'Admin access required');
  if(path.startsWith('/admin/history/')){if(method==='GET'&&path.endsWith('/export'))await rate(sql,'admin-export:'+owner,60,600);const result=await readAdminHistory(sql,{path,method,admin,searchParams:new URL(req.url).searchParams});return result.response||json(result.data,result.status);}
  if(path==='/admin/accounts'&&method==='GET'){
@@ -314,7 +321,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
   if(!match[2]&&method==='GET'){const msgs=await sql`SELECT role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=${id} ORDER BY id DESC LIMIT 300) m ORDER BY id`;return json({conversation:conversation(row,msgs)})}
   if(!match[2]&&method==='DELETE'){await sql`DELETE FROM conversations WHERE id=${id} AND owner_id=${owner}`;return json({ok:true})}
   if(match[2]==='/messages'&&method==='POST'){
-   if(!account?.google_sub&&!env.AI&&!env.GROQ_API_KEY&&!env.GEMINI_API_KEY&&!env.LOCAL_BRIDGE)fail(503,'Inference is not configured');const b=await body(req),content=typeof b.content==='string'?b.content.trim():'';if(!content||content.length>5000||!UUID.test(b.requestId||''))fail(400,'Invalid message or request ID');const requestId=b.requestId;
+   if(!personal&&!env.AI&&!env.GROQ_API_KEY&&!env.GEMINI_API_KEY&&!env.LOCAL_BRIDGE)fail(503,'Inference is not configured');const b=await body(req),content=typeof b.content==='string'?b.content.trim():'';if(!content||content.length>5000||!UUID.test(b.requestId||''))fail(400,'Invalid message or request ID');const requestId=b.requestId;
    const prior=await sql`SELECT role,content FROM messages WHERE conversation_id=${id} AND request_id=${requestId}`;const priorReply=prior.find(x=>x.role==='assistant');if(priorReply)return streamingResponse(async send=>{await send({delta:priorReply.content});await send({done:true})},ctx);
    const locked=await sql`UPDATE conversations SET generation_started_at=now() WHERE id=${id} AND (generation_started_at IS NULL OR generation_started_at<now()-interval '3 minutes') RETURNING id`;if(!locked.length)fail(409,'Another reply is already generating');
    const release=()=>sql`UPDATE conversations SET generation_started_at=NULL,updated_at=now() WHERE id=${id}`;
@@ -327,7 +334,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
     let scene=advanceSceneState(previous,priorScenes,row.display_name);
     const direct=sceneReply(scene,content,row.display_name);
     let choice=null;
-    if(account?.google_sub){
+    if(personal){
      await rate(sql,'personal-minute:'+owner,40,60);
      choice=await personalChoice(sql,env,owner);if(!choice)fail(403,'Connect your own AI provider in My AI before chatting.');if(direct)choice=null;
     }else if(!direct)choice=await chooseProvider(env,sql,owner,req);
@@ -360,4 +367,4 @@ export default {async fetch(req,env,ctx){const url=new URL(req.url);if(url.pathn
   return await bridgeStub(env).fetch('http://local-bridge/pair/exchange',{method:'POST',headers:{'Content-Type':'application/json'},body:raw});
  }catch{return json({error:'Local connector unavailable'},503)}
 }if(!env.DATABASE_URL||!env.SESSION_SECRET){return json({error:'Service temporarily unavailable. Please try again later.'},503)}try{const sql=neon(env.DATABASE_URL);
- const {owner:guest,header}=await identity(req,env);const account=await sessionAccount(sql,cookies(req).elsewhere_account);const owner=account?.id||guest;const admin=!account?.google_sub&&await adminAuth(req,env,guest);let res=await handle(req,env,ctx,sql,owner,admin,path,guest,account);if(header)res=immutableResponse(res,{'Set-Cookie':header});return res}catch(e){return json({error:e instanceof HttpError?e.message:'Service temporarily unavailable'},e instanceof HttpError?e.status:503)}}};
+ const {owner:guest,header}=await identity(req,env);const account=await sessionAccount(sql,cookies(req).elsewhere_account);const owner=account?.id||guest;const admin=account?.google_sub?await googleAdmin(account,env):await adminAuth(req,env,guest);let res=await handle(req,env,ctx,sql,owner,admin,path,guest,account);if(header)res=immutableResponse(res,{'Set-Cookie':header});return res}catch(e){return json({error:e instanceof HttpError?e.message:'Service temporarily unavailable'},e instanceof HttpError?e.status:503)}}};
