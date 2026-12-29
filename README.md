@@ -66,8 +66,11 @@ Admin Studio supports JPG, PNG, and WebP uploads up to 12 MB from a device. The 
 
 Google-authenticated accounts bring their own Gemini and/or Groq API keys, or connect OpenRouter using one-click PKCE authorization. OpenRouter keys are generated for the individual account, encrypted, and never shown to the browser. Only explicitly zero-priced text chat models ending in :free are available; requests use no-data-collection and zero-data-retention route filters. Free routes may be unavailable under those filters. Users should disable paid default plugins; provider account settings and quotas still apply. The authorization page starts with a $1 optional key spending limit, not a payment. Disconnecting removes the stored key; revoke it at https://openrouter.ai/keys as well.
 Existing username/password accounts retain the existing site-wide inference routing.
-A personal account can create private characters, chat with shared or personal
-characters, and choose its preferred connected provider and model. If that provider
+A personal Google account can create and chat only with its own private characters,
+and choose its preferred connected provider and model. Operator-published bots
+are reserved for the administrator and administrator-created username accounts.
+Previous Google-user shared-bot conversations are retained but hidden and cannot
+be opened or continued; no data is deleted. If that provider
 fails before a reply begins, only another connected personal provider can be used.
 No operator-owned keys, local models, gateway, or Workers AI binding are available
 to personal requests. Provider quota and optional billing are the user's responsibility.
@@ -103,8 +106,13 @@ to personal requests. Provider quota and optional billing are the user's respons
    provider errors cannot trigger shared inference. The admin can suspend/delete
    Google accounts; account deletion removes owned chats, bots, and keys.
 
-Google sign-in is a web feature in this release; the existing native Android
-password sign-in remains intact. No OAuth client secret is embedded in the app.
+Native Android Google sign-in uses the existing web OAuth client and HTTPS callback.
+The phone generates a one-time proof, the browser returns an encrypted three-minute
+ticket, and the app exchanges the ticket and verifier for its own session. The ticket
+is atomically single-use; the browser return link contains no session or Google token.
+The website browser session is independent. Existing password sign-in remains intact.
+My AI setup and private-character editing remain on the website; refresh the app
+after managing them. No OAuth client secret is embedded in the app.
 
 
 ## Elsewhere Help and rights notice

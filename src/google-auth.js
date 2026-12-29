@@ -1,3 +1,4 @@
+import {validAndroidChallenge} from './android-auth.js';
 // OAuth 2.0 authorization code + PKCE. Verify ID tokens locally; never retain provider tokens.
 const enc=new TextEncoder(),dec=new TextDecoder();
 const origin='https://elsewhere.subhranilsaha.workers.dev';
@@ -10,10 +11,11 @@ const macKey=secret=>crypto.subtle.importKey('raw',enc.encode('elsewhere:google-
 const oauthCookie=(value,age)=>cookieName+'='+value+'; Path=/api/auth/google; Secure; HttpOnly; SameSite=Lax; Max-Age='+age;
 export const clearOAuthCookie=()=>oauthCookie('',0);
 export const googleConfigured=env=>!!(env.GOOGLE_CLIENT_ID&&env.GOOGLE_CLIENT_SECRET&&env.SESSION_SECRET);
-export async function startGoogle(env){
+export async function startGoogle(env,androidChallenge=null){
  if(!googleConfigured(env))throw Error('Google sign-in is not configured.');
+ if(androidChallenge!==null&&!validAndroidChallenge(androidChallenge))throw Error('Invalid app challenge');
  const state=random(),nonce=random(),verifier=random(),expires=Date.now()+600000;
- const data=b64(enc.encode(JSON.stringify({state,nonce,verifier,expires})));
+ const data=b64(enc.encode(JSON.stringify({state,nonce,verifier,expires,...(androidChallenge?{androidChallenge}:{})})));
  const sig=b64(await crypto.subtle.sign('HMAC',await macKey(env.SESSION_SECRET),enc.encode(data)));
  const challenge=b64(await crypto.subtle.digest('SHA-256',enc.encode(verifier)));
  const url=new URL('https://accounts.google.com/o/oauth2/v2/auth');
@@ -26,7 +28,7 @@ export async function readOAuthState(env,req){
  const [data,sig,extra]=raw.split('.');
  if(!data||!sig||extra||!await crypto.subtle.verify('HMAC',await macKey(env.SESSION_SECRET),unb64(sig),enc.encode(data)))throw Error('Invalid state');
  const parsed=JSON.parse(dec.decode(unb64(data)));
- if(parsed.expires<Date.now()||parsed.state!==new URL(req.url).searchParams.get('state')||!parsed.nonce||!parsed.verifier)throw Error('Invalid state');
+ if(parsed.expires<Date.now()||parsed.state!==new URL(req.url).searchParams.get('state')||!parsed.nonce||!parsed.verifier||(parsed.androidChallenge!==undefined&&!validAndroidChallenge(parsed.androidChallenge)))throw Error('Invalid state');
  return parsed;
 }
 async function fetchJSON(fetcher,url,init){

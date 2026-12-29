@@ -13,7 +13,7 @@ try{
   let result;
   if(path==='/api/status')result={database:true,googleConfigured:true,accountRequired:true,account:user,inference:!!connections.length,admin:false};
   else if(path==='/api/help'&&method==='POST'){assert.ok(b.messages.every(m=>['user','assistant'].includes(m.role)));assert.ok(b.messages.at(-1).content.includes('AI provider'));result={reply:'Open My AI and authorize OpenRouter.'};}
-  else if(path==='/api/characters')result={characters:characters.map(({persona,...c})=>c)};
+  else if(path==='/api/characters')result={characters:[{id:'operator-exclusive-bot',name:'Operator exclusive bot',visibility:'published',owned:false},...characters.map(({persona,...c})=>c)]};
   else if(path==='/api/conversations'&&method==='GET')result={conversations:[]};
   else if(path==='/api/conversations'&&method==='POST'){created=b.characterId;result={conversation:{id:'new-chat',characterId:created,name:characters[0].name,updated:Date.now(),messages:[{role:'assistant',content:characters[0].persona.greeting}]}}}
   else if(path==='/api/conversations/new-chat')result={conversation:{id:'new-chat',characterId:created,name:characters[0].name,updated:Date.now(),messages:[{role:'assistant',content:characters[0].persona.greeting}]}};
@@ -38,6 +38,10 @@ try{
  assert.equal(await page.getByRole('link',{name:'Copyright',exact:true}).getAttribute('href'),'/rights.html');
  user={username:'g_test',displayName:'example@example.test',personal:true,mustChange:false};
  await page.goto('http://127.0.0.1:4177/?personal-test=1#my-ai');
+ await page.goto('http://127.0.0.1:4177/?access-test=1#discover');
+ await page.getByText('Your private characters will appear here.').waitFor();
+ assert.equal(await page.getByText('Operator exclusive bot',{exact:true}).count(),0);
+ await page.goto('http://127.0.0.1:4177/?personal-test=2#my-ai');
  await page.getByRole('button',{name:'Setup help'}).click();
  await page.getByRole('dialog',{name:'Elsewhere Help'}).waitFor();
  await page.getByRole('button',{name:'Close',exact:true}).click();

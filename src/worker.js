@@ -1,5 +1,7 @@
+import {validAndroidChallenge,issueAndroidTicket,redeemAndroidTicket,androidReturnPage} from './android-auth.js';
+import {characterAccess,listAccessibleCharacters,startableCharacter,accessibleConversation,listAccessibleConversations} from './character-access.js';
 import {helpMessages,helpRoutes,helpReplyText} from './help.js';
-import {startGoogle,finishGoogle,googleConfigured,clearOAuthCookie} from './google-auth.js';
+import {startGoogle,finishGoogle,googleConfigured,clearOAuthCookie,readOAuthState} from './google-auth.js';
 import {startOpenRouter,stageOpenRouterCallback,finishOpenRouter,clearOpenRouterCookies} from './openrouter-auth.js';
 import {providers,personalSettings,connectKey,personalChoice,refreshPersonalModels} from './personal-ai.js';
 import {routingState,MODEL,GROQ_QWEN_MODEL} from './model-routing.js';
@@ -69,8 +71,8 @@ async function chooseProvider(env,sql,owner,req,{evaluation=false,groqOnly=false
  const route=await nextProvider();if(!route)fail(429,'Daily inference quota reached. Try again after 00:00 UTC, or connect the local model in Auto mode.');
  return {route,provider:route.provider,local,mode,nextProvider,explicit:!!explicit||groqOnly,...(explicit?{model:explicit.model}: {})};
 }
-async function fetchConversation(sql,id,owner,admin){if(!UUID.test(id))fail(404,'Conversation not found');const [row]=await sql`SELECT cv.*,c.display_name,v.version,v.persona FROM conversations cv JOIN characters c ON c.id=cv.character_id JOIN persona_versions v ON v.id=cv.pinned_persona_version_id WHERE cv.id=${id} AND cv.owner_id=${owner} AND (NOT cv.private_test OR ${admin}) AND (c.private_owner_id IS NULL OR c.private_owner_id=${owner})`;if(!row)fail(404,'Conversation not found');return row}
-async function createConversation(sql,owner,characterId,test,admin){if(test&&!admin)fail(403,'Admin access required');const [c]=await sql`SELECT c.*,v.id AS persona_id,v.version,v.persona FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${characterId} AND ((c.private_owner_id IS NULL AND (c.visibility='published' OR ${test})) OR (c.private_owner_id=${owner} AND NOT ${test} AND c.archived_at IS NULL))`;if(!c)fail(404,'Character not available');const id=crypto.randomUUID(),greeting=c.persona.greeting;await sql.transaction([sql`INSERT INTO conversations(id,owner_id,character_id,pinned_persona_version_id,private_test) VALUES(${id},${owner},${c.id},${c.persona_id},${test})`,sql`INSERT INTO messages(conversation_id,role,content) VALUES(${id},'assistant',${greeting})`,sql`INSERT INTO conversation_state(conversation_id) VALUES(${id})`]);return conversation({id,character_id:c.id,display_name:c.display_name,version:c.version,private_test:test,updated_at:new Date()},[{role:'assistant',content:greeting}])}
+async function fetchConversation(sql,id,owner,admin,access){if(!UUID.test(id))fail(404,'Conversation not found');const row=await accessibleConversation(sql,id,owner,admin,access);if(!row)fail(404,'Conversation not found');return row}
+async function createConversation(sql,owner,characterId,test,admin,access=characterAccess(null,admin)){if(test&&!admin)fail(403,'Admin access required');const c=await startableCharacter(sql,characterId,test,access);if(!c)fail(404,'Character not available');const id=crypto.randomUUID(),greeting=c.persona.greeting;await sql.transaction([sql`INSERT INTO conversations(id,owner_id,character_id,pinned_persona_version_id,private_test) VALUES(${id},${owner},${c.id},${c.persona_id},${test})`,sql`INSERT INTO messages(conversation_id,role,content) VALUES(${id},'assistant',${greeting})`,sql`INSERT INTO conversation_state(conversation_id) VALUES(${id})`]);return conversation({id,character_id:c.id,display_name:c.display_name,version:c.version,private_test:test,updated_at:new Date()},[{role:'assistant',content:greeting}])}
 async function createPrivateTest(sql,owner,c){
  if(!c||!c.id)fail(400,'Character required');const id=str(c.id,80);if(id.startsWith('personal-'))fail(404,'Character not available');let p;try{p=validatePersona(c.persona)}catch(e){fail(400,e.message)}const [existing]=await sql`SELECT id,display_name FROM characters WHERE id=${id} AND private_owner_id IS NULL`;
  if(!existing){await saveCharacter(sql,id,{...c,visibility:'draft'});return createConversation(sql,owner,id,true,true)}
@@ -88,7 +90,7 @@ async function saveCharacter(sql,id,c){if(id.startsWith('personal-'))fail(404,'C
 }
 function streamingResponse(task,ctx){const {readable,writable}=new TransformStream();const writer=writable.getWriter();const send=async obj=>{await writer.write(encoder.encode('data: '+JSON.stringify(obj)+'\n\n'))};ctx.waitUntil((async()=>{try{await task(send)}catch{try{await send({error:'Generation failed. Please try again.'})}catch{}}finally{try{await writer.close()}catch{}}})());return new Response(readable,{headers:{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})}
 function openRouterHeaders(list,extra={}){const h=new Headers({'Cache-Control':'no-store','Referrer-Policy':'no-referrer',...extra});for(const c of list)h.append('Set-Cookie',c);return h}
-async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method=req.method;
+async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method=req.method;const access=characterAccess(account,admin);
  if(method!=='GET'&&method!=='HEAD'&&req.headers.get('Origin')!==new URL(req.url).origin)fail(403,'Invalid origin');
  if(path==='/help'&&method==='POST'){
   let messages;try{messages=helpMessages(await body(req,12000))}catch(e){fail(e.status||400,e.message)}
@@ -119,20 +121,47 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
  }
  if(path==='/auth/google/start'&&method==='GET'){
   if(!googleConfigured(env))fail(503,'Google sign-in is not yet configured.');
-  if(account)fail(409,'Sign out before switching accounts.');
+  const challenge=new URL(req.url).searchParams.get('android_challenge');
+  if(challenge!==null&&!validAndroidChallenge(challenge))fail(400,'Invalid app sign-in.');
+  if(account&&!challenge)fail(409,'Sign out before switching accounts.');
   await rate(sql,'google-start:'+await sign(env.SESSION_SECRET,req.headers.get('CF-Connecting-IP')||'unknown'),30,600);
-  return startGoogle(env);
+  return startGoogle(env,challenge);
  }
  if(path==='/auth/google/callback'&&method==='GET'){
   const h=new Headers({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});h.append('Set-Cookie',clearOAuthCookie());
+  let challenge;
   try{
-   if(account)throw Error('Already signed in');
    await rate(sql,'google-callback:'+await sign(env.SESSION_SECRET,req.headers.get('CF-Connecting-IP')||'unknown'),30,600);
+   challenge=(await readOAuthState(env,req)).androidChallenge;
+   if(account&&!challenge)throw Error('Already signed in');
    const identity=await finishGoogle(env,req),user=await googleAccount(sql,identity);
    if(!user)throw Error('Account suspended');
+   if(challenge){
+    const ticket=await issueAndroidTicket(env,user,challenge);
+    h.set('Content-Type','text/html; charset=utf-8');h.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    h.set('X-Content-Type-Options','nosniff');
+    return new Response(androidReturnPage(challenge,ticket),{headers:h});
+   }
    const token=await createSession(sql,user);h.append('Set-Cookie',sessionCookie(token));h.append('Set-Cookie',cookie('elsewhere_admin','',0));h.set('Location','/#my-ai');
-  }catch{h.set('Location','/?google_error=1')}
+  }catch{
+   if(challenge){
+    h.set('Content-Type','text/html; charset=utf-8');h.set('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    h.set('X-Content-Type-Options','nosniff');return new Response(androidReturnPage(challenge),{headers:h});
+   }
+   h.set('Location','/?google_error=1')
+  }
   return new Response(null,{status:303,headers:h});
+ }
+ if(path==='/auth/google/android/exchange'&&method==='POST'){
+  if(account||admin)fail(409,'Sign out before switching accounts.');
+  const ip=await sign(env.SESSION_SECRET,'android-google:'+ (req.headers.get('CF-Connecting-IP')||'unknown'));
+  await rate(sql,'android-google-exchange:'+ip,20,600);
+  const b=await body(req,2500);
+  try{
+   const user=await redeemAndroidTicket(sql,env,b.ticket,b.verifier),token=await createSession(sql,user);
+   const h=new Headers({'Cache-Control':'no-store','Content-Type':'application/json'});h.append('Set-Cookie',sessionCookie(token));h.append('Set-Cookie',cookie('elsewhere_admin','',0));
+   return new Response(JSON.stringify({account:publicAccount(user)}),{headers:h});
+  }catch{fail(401,'App sign-in expired or invalid. Try Continue with Google again.');}
  }
  if(path==='/auth/login'&&method==='POST'){
   if(account)fail(409,'Sign out before switching accounts');
@@ -157,7 +186,7 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
  }
  if(path==='/status'&&method==='GET'&&account?.google_sub){const settings=await personalSettings(sql,account.id),primary=settings.connections.find(c=>c.provider===settings.preferred)||settings.connections[0];return json({database:true,account:publicAccount(account),accountRequired:true,googleConfigured:googleConfigured(env),inference:!!primary,admin:false,model:primary?.model||'',providerMode:'personal',primaryProvider:primary?.provider||null});}
  if(path==='/status'&&method==='GET'){const local=await localStatus(env),mode=inferenceMode(env,local),providers=providerPlan(env,mode,{...local,busy:false});return json({database:true,googleConfigured:googleConfigured(env),account:publicAccount(account),accountRequired:true,inference:!!providers.length,admin,model:providers[0]?.model||'',providerMode:mode,primaryProvider:providers[0]?.provider||null,...cloudSettings(env),localOnline:local.online,localModel:local.model,...(admin?{localPaired:!!local.paired}: {})});}
- if(path==='/characters'&&method==='GET'){const rows=await sql`SELECT c.*,v.version FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE (c.private_owner_id IS NULL AND c.visibility='published') OR (c.private_owner_id=${account?.google_sub?account.id:null} AND c.archived_at IS NULL) ORDER BY (c.private_owner_id IS NOT NULL) DESC,c.created_at LIMIT 150`;return json({characters:rows.map(publicChar)})}
+ if(path==='/characters'&&method==='GET'){const rows=await listAccessibleCharacters(sql,access);return json({characters:rows.map(publicChar)})}
  if(path.startsWith('/me/')){
   if(!account?.google_sub)fail(403,'Google sign-in required.');
   const user=account.id;
@@ -276,12 +305,12 @@ async function handle(req,env,ctx,sql,owner,admin,path,guest,account){let method
  if(path==='/admin/evaluate'&&method==='POST'){const b=await body(req);if(!['A','B','C'].includes(b.variant)||!Array.isArray(b.messages)||b.messages.length>64)fail(400,'Invalid evaluation request');await rate(sql,'eval:'+owner,60,86400);const [row]=await sql`SELECT v.persona,c.display_name FROM characters c JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.id=${str(b.characterId,80)} AND c.private_owner_id IS NULL`;if(!row)fail(404,'Character unavailable');const scene=advanceSceneState({},b.messages,row.display_name),active=activeSceneHistory(b.messages),history=boundedHistory(roleplayHistory(active.slice(-16),row.display_name)),input=b.messages.at(-1)?.content||'',direct=sceneReply(scene,input,row.display_name);if(direct)return json({reply:direct,latencyMs:0,approximateInputTokens:0,approximateOutputTokens:0,model:'',provider:'scene'});const choice=await chooseProvider(env,sql,owner,req,{evaluation:true,selection:{provider:b.provider,model:b.model}});const memory=b.variant==='C'&&active.length>16?compactMemory('',roleplayHistory(active.slice(0,-16),row.display_name)):'',system=compilePersona(row.persona,{variant:b.variant,input,memory,scene:sceneContext(scene,row.display_name)})+'\nFor this evaluation, reply exactly as in a natural roleplay turn; do not pad.';const begin=Date.now();let answer='',actual=choice.provider,actualModel=choice.route.model||providerModel(env,choice.provider,choice.local);const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),45000);try{for await(const event of roleplayEvents(inferWithFallback(env,[{role:'system',content:system},...history],abort.signal,choice,{maxTokens:ROLEPLAY_MAX_TOKENS}),{input,name:row.display_name,persona:row.persona,scene})){if(event.provider){actual=event.provider;actualModel=event.model;}else answer+=event.delta}if(!answer)fail(503,'No evaluation reply was returned.');}catch(e){if(e instanceof HttpError)throw e;fail(503,abort.signal.aborted?'Evaluation timed out.':(/^(Gemini|OpenRouter) (request failed \(HTTP [0-9]{3}\)\.|network request failed\.|returned no visible dialogue\.)/.test(e.message)?e.message:actual+' did not return a valid reply. Check its API key, quota and model availability.'))}finally{clearTimeout(timer)}return json({reply:answer,latencyMs:Date.now()-begin,approximateInputTokens:Math.ceil((system.length+history.reduce((n,m)=>n+m.content.length,0))/4),approximateOutputTokens:Math.ceil(answer.length/4),model:actualModel,provider:actual})}
  if(path==='/admin/characters'&&method==='GET'){const rows=await sql`SELECT c.*,v.version,v.persona FROM characters c LEFT JOIN persona_versions v ON v.id=c.active_persona_version_id WHERE c.private_owner_id IS NULL ORDER BY c.created_at LIMIT 100`;return json({characters:rows.map(adminChar)})}
  let a=path.match(/^\/admin\/characters\/([^/]+)(\/versions)?$/);if(a&&a[2]&&method==='GET'){let rows=await sql`SELECT version,persona,created_at,provenance FROM persona_versions WHERE character_id=${a[1]} AND EXISTS(SELECT 1 FROM characters c WHERE c.id=${a[1]} AND c.private_owner_id IS NULL) ORDER BY version LIMIT 80`;return json({versions:rows})}if(a&&!a[2]&&method==='PUT'){const c=await body(req,400000);return json({character:await saveCharacter(sql,a[1],c)})}
- if((path==='/conversations'||path==='/admin/test-chat')&&method==='POST'){await rate(sql,'create:'+owner,50,86400);const b=await body(req,path==='/admin/test-chat'?400000:120000);return json({conversation:path==='/admin/test-chat'&&b.character?await createPrivateTest(sql,owner,b.character):await createConversation(sql,owner,str(b.characterId,80),path==='/admin/test-chat',admin)},201)}
- if(path==='/conversations'&&method==='GET'){const rows=await sql`SELECT cv.*,c.display_name,v.version,(SELECT content FROM messages WHERE conversation_id=cv.id ORDER BY id DESC LIMIT 1) AS last_message FROM conversations cv JOIN characters c ON c.id=cv.character_id JOIN persona_versions v ON v.id=cv.pinned_persona_version_id WHERE cv.owner_id=${owner} AND (NOT cv.private_test OR ${admin}) AND (c.private_owner_id IS NULL OR c.private_owner_id=${owner}) ORDER BY cv.updated_at DESC LIMIT 100`;return json({conversations:rows.map(r=>conversation(r,[{role:'assistant',content:r.last_message||''}]))})}
+ if((path==='/conversations'||path==='/admin/test-chat')&&method==='POST'){await rate(sql,'create:'+owner,50,86400);const b=await body(req,path==='/admin/test-chat'?400000:120000);return json({conversation:path==='/admin/test-chat'&&b.character?await createPrivateTest(sql,owner,b.character):await createConversation(sql,owner,str(b.characterId,80),path==='/admin/test-chat',admin,access)},201)}
+ if(path==='/conversations'&&method==='GET'){const rows=await listAccessibleConversations(sql,owner,admin,access);return json({conversations:rows.map(r=>conversation(r,[{role:'assistant',content:r.last_message||''}]))})}
  let match=path.match(/^\/conversations\/([^/]+)(\/messages|\/new|\/export)?$/);
- if(match){const id=match[1];const row=await fetchConversation(sql,id,owner,admin);
+ if(match){const id=match[1];const row=await fetchConversation(sql,id,owner,admin,access);
   if(match[2]==='/export'&&method==='GET'){await rate(sql,'chat-export:'+owner,60,600);return transcriptResponse(sql,{id,owner,botId:row.character_id,name:row.display_name,username:account?.username||'You',createdAt:row.created_at,updatedAt:row.updated_at,allowPrivate:admin});}
-  if(match[2]==='/new'&&method==='POST'){await rate(sql,'create:'+owner,50,86400);return json({conversation:await createConversation(sql,owner,row.character_id,!!row.private_test,admin)},201);}
+  if(match[2]==='/new'&&method==='POST'){await rate(sql,'create:'+owner,50,86400);return json({conversation:await createConversation(sql,owner,row.character_id,!!row.private_test,admin,access)},201);}
   if(!match[2]&&method==='GET'){const msgs=await sql`SELECT role,content FROM (SELECT id,role,content FROM messages WHERE conversation_id=${id} ORDER BY id DESC LIMIT 300) m ORDER BY id`;return json({conversation:conversation(row,msgs)})}
   if(!match[2]&&method==='DELETE'){await sql`DELETE FROM conversations WHERE id=${id} AND owner_id=${owner}`;return json({ok:true})}
   if(match[2]==='/messages'&&method==='POST'){
