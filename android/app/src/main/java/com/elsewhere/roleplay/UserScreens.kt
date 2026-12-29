@@ -87,7 +87,11 @@ import kotlinx.coroutines.withContext
                 password = ""; replacement = ""
             }, Modifier.fillMaxWidth(), !state.busy && password.isNotBlank() && (admin || mustChange || username.isNotBlank()) && (!mustChange || replacement.length >= 12))
             if (!admin && !mustChange) {
-                Ghost("Google sign-in / My AI (website)", { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ELSEWHERE_ORIGIN))) }.onFailure { vm.error("No browser available.") } }, Modifier.fillMaxWidth(), !state.busy)
+                if (state.status?.googleConfigured == true) Primary("Continue with Google", {
+                    focus.clearFocus()
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(vm.beginGoogleLogin()))) }
+                        .onFailure { vm.error("Unable to open Google sign-in. Check that a browser is installed and try again.") }
+                }, Modifier.fillMaxWidth(), !state.busy)
                 Ghost("Need help setting up?", { vm.navigate(Page.HELP) }, Modifier.fillMaxWidth(), !state.busy)
                 TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$ELSEWHERE_ORIGIN/rights.html"))) }.onFailure { vm.error("No browser available.") } }) { Text("Fan content & copyright", color = Muted, fontSize = 12.sp) }
             }
@@ -151,7 +155,15 @@ import kotlinx.coroutines.withContext
     var search by rememberSaveable { mutableStateOf("") }
     var tag by rememberSaveable { mutableStateOf("All") }
     var details by remember { mutableStateOf<Character?>(null) }
-    val published = remember(state.characters) { state.characters.filter { it.visibility == "published" } }
+    val personal = state.status?.account?.personal == true
+    val context = LocalContext.current
+    fun openWeb(path: String) {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$ELSEWHERE_ORIGIN/$path"))) }
+            .onFailure { vm.error("No browser available.") }
+    }
+    val published = remember(state.characters, personal) { state.characters.filter {
+        if (personal) it.visibility == "private" && it.owned else it.visibility == "published"
+    } }
     val query = search.trim()
     val chars = remember(published, query, tag) { published.filter {
         (tag == "All" || it.tag == tag) && (query.isBlank() ||
@@ -163,7 +175,7 @@ import kotlinx.coroutines.withContext
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
-        PageHeader("Discover",menu,wide) { OrbitMark(Modifier.size(22.dp)) }
+        PageHeader(if (personal) "My characters" else "Discover",menu,wide) { OrbitMark(Modifier.size(22.dp)) }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             BoxWithConstraints(Modifier.widthIn(max = 1300.dp).fillMaxSize()) {
                 val width = maxWidth
@@ -172,7 +184,17 @@ import kotlinx.coroutines.withContext
                 val heroLarge = width >= 620.dp && fontScale <= 1.3f
                 LazyVerticalGrid(columns = GridCells.Fixed(columns), state = grid, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    item(key = "hero", span = { GridItemSpan(maxLineSpan) }) {
+                    if (personal) item(key = "personal-setup", span = { GridItemSpan(maxLineSpan) }) {
+                        PanelCard(Modifier.fillMaxWidth()) {
+                            Text("Your private characters", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (state.status?.inference == true) "Your connected AI is ready. Create or edit characters on the website, then refresh."
+                                 else "Connect your own AI and create characters on the website using this same Google account.", color = Muted, fontSize = 13.sp)
+                            Primary("Manage My AI", { openWeb("#my-ai") }, Modifier.fillMaxWidth())
+                            Ghost("Create / edit characters", { openWeb("#my-characters") }, Modifier.fillMaxWidth())
+                            Ghost("Refresh characters & AI", vm::reload, Modifier.fillMaxWidth(), !state.busy)
+                        }
+                    }
+                    if (!personal) item(key = "hero", span = { GridItemSpan(maxLineSpan) }) {
                         Box(Modifier.fillMaxWidth().heightIn(min = if (heroLarge) 230.dp else 176.dp)
                             .clip(RoundedCornerShape(20.dp)).background(Brush.horizontalGradient(listOf(Color(0xFF181818), Color(0xFF242424), Bg)))
                             .border(1.dp,Line,RoundedCornerShape(20.dp))) {
@@ -216,7 +238,7 @@ import kotlinx.coroutines.withContext
                             }
                         }
                     }
-                    if (chars.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { EmptyState("No characters found.","Try a different search.") }
+                    if (chars.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { EmptyState(if (personal && published.isEmpty()) "No private characters yet." else "No characters found.", if (personal && published.isEmpty()) "Create a character above, then refresh." else "Try a different search.") }
                     items(chars, key = { it.id }, contentType = { "character" }) { character ->
                         CharacterCard(character, !state.busy, { details = character }, { vm.startChat(character) })
                     }

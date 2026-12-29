@@ -7,7 +7,7 @@ import org.json.JSONObject
 @Immutable data class Character(
     val id: String, val name: String, val universe: String, val tag: String,
     val description: String, val avatar: String, val visibility: String, val version: Int,
-    val slug: String = id, val personaJson: String? = null
+    val slug: String = id, val personaJson: String? = null, val owned: Boolean = false
 ) {
     fun toJson() = JSONObject().apply {
         put("id", id); put("slug", slug); put("name", name); put("universe", universe)
@@ -18,7 +18,7 @@ import org.json.JSONObject
         fun from(o: JSONObject) = Character(o.optString("id"), o.optString("name"),
             o.optString("universe"), o.optString("tag"), o.optString("description"),
             o.optString("avatar"), o.optString("visibility", "published"), o.optInt("version"),
-            o.optString("slug", o.optString("id")), o.optJSONObject("persona")?.toString(2))
+            o.optString("slug", o.optString("id")), o.optJSONObject("persona")?.toString(2), o.optBoolean("owned"))
     }
 }
 @Immutable data class Message(val role: String, val content: String)
@@ -34,18 +34,19 @@ data class Conversation(
         )
     }
 }
-@Immutable data class Account(val username: String, val mustChange: Boolean)
+@Immutable data class Account(val username: String, val mustChange: Boolean,
+    val personal: Boolean = false, val displayName: String = username)
 @Immutable data class Status(
     val account: Account?, val admin: Boolean, val inference: Boolean, val model: String,
     val providerMode: String, val gemini: String, val geminiLite: String, val groq: String,
-    val qwen: String, val cloud: String, val localOnline: Boolean
+    val qwen: String, val cloud: String, val localOnline: Boolean, val googleConfigured: Boolean = false
 ) {
     companion object {
         fun from(o: JSONObject) = Status(
-            o.optJSONObject("account")?.let { Account(it.optString("username"), it.optBoolean("mustChange")) },
+            o.optJSONObject("account")?.let { Account(it.optString("username"), it.optBoolean("mustChange"), it.optBoolean("personal"), it.optString("displayName", it.optString("username"))) },
             o.optBoolean("admin"), o.optBoolean("inference"), o.optString("model"),
             o.optString("providerMode"), o.optString("geminiModel"), o.optString("geminiFallbackModel"),
-            o.optString("groqModel"), o.optString("qwenModel"), o.optString("cloudModel"), o.optBoolean("localOnline")
+            o.optString("groqModel"), o.optString("qwenModel"), o.optString("cloudModel"), o.optBoolean("localOnline"), o.optBoolean("googleConfigured")
         )
     }
 }

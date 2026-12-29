@@ -6,6 +6,7 @@ import android.view.WindowManager
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -48,13 +49,27 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 class MainActivity: ComponentActivity() {
+    private val model: ElsewhereViewModel by viewModels()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         requestHighRefresh()
-        setContent { ElsewhereTheme { ElsewhereApp() } }
+        handleGoogleReturn(intent)
+        setContent { ElsewhereTheme { ElsewhereApp(model) } }
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleGoogleReturn(intent)
+    }
+    private fun handleGoogleReturn(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val data = intent.dataString ?: return
+        model.completeGoogleLogin(data)
+        // Prevent repeating the same callback when the Activity is recreated.
+        setIntent(Intent(intent).setData(null))
     }
     @Suppress("DEPRECATION")
     private fun requestHighRefresh() {
@@ -276,7 +291,7 @@ private fun selectedTarget(page: Page): Page = when (page) {
     }
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
             HorizontalDivider(color = Line, modifier = Modifier.padding(bottom = 5.dp))
-            state.status?.account?.let { Text(it.username, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = TextMain, fontWeight = FontWeight.Medium, fontSize = 13.sp) }
+            state.status?.account?.let { Text(it.displayName, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), color = TextMain, fontWeight = FontWeight.Medium, fontSize = 13.sp) }
             NavButton("Sign out", false, allowed, action = logout)
             Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.size(6.dp).clip(CircleShape).background(if (state.status?.inference == true) TextMain else Muted))

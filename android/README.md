@@ -20,7 +20,7 @@ The installable, debug-signed but non-debuggable, R8/resource-optimized preview 
 - The Android client uses the same HTTPS endpoints and server-side authorization as the website. Session cookies, not passwords, are encrypted with Android Keystore; no model API key is stored in the app. APK uses a fixed first-party HTTPS origin, refuses HTTP and redirects, and uses the original server-side quota/fallback behavior. User chats remain server-owned.
 - The Android admin lab runs individual synthetic tests; the website's advanced multi-model batch experiments remain on the website.
 
-- Version 1.2 adds a native, bounded Elsewhere Help chat accessible before login, a copyright notice, and an explicit link to the web account-setup experience. Google OAuth, personal provider keys and private character management remain web-only; the external website uses its own Google browser session. Help sends support messages only, not roleplay history.
+- Version 1.2 adds a native, bounded Elsewhere Help chat accessible before login, a copyright notice, and an explicit link to the web account-setup experience. Version 1.3 adds native Google session sign-in via a verified browser return, personal-character discovery and existing personal chats. My AI and character editing still open the website, whose browser session is separate. After setup, refresh the app. Operator-published bots are exclusive to admin and administrator-created username accounts. Help sends support messages only, not roleplay history.
 
 ## Responsive & refresh behavior (1.2.0)
 

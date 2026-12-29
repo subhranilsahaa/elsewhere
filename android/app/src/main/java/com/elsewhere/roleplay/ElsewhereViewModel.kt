@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -32,6 +33,7 @@ class ElsewhereViewModel(application: Application): AndroidViewModel(application
     private val _generation = MutableStateFlow(Generation())
     val generation = _generation.asStateFlow()
     private var streamJob: Job? = null
+    private val pendingGoogle = PendingGoogleLogin(application)
     init { reload() }
 
     private fun change(block: (UiState) -> UiState) = _state.update(block)
@@ -40,7 +42,9 @@ class ElsewhereViewModel(application: Application): AndroidViewModel(application
     private suspend fun updateStatus() {
         val s = api.status()
         val signed = s.admin || (s.account != null && !s.account.mustChange)
-        val chars = if (signed) api.characters(s.admin) else emptyList()
+        val chars = if (signed) api.characters(s.admin).let { list ->
+            if (s.account?.personal == true && !s.admin) list.filter { it.visibility == "private" && it.owned } else list
+        } else emptyList()
         val chats = if (signed) api.conversations() else emptyList()
         change { prior ->
             prior.copy(status = s, characters = chars, sessions = chats,
@@ -65,7 +69,26 @@ class ElsewhereViewModel(application: Application): AndroidViewModel(application
         }
     }
     fun reload() = runAction { updateStatus() }
+    fun beginGoogleLogin(): String = pendingGoogle.start()
+    fun completeGoogleLogin(link: String) {
+        val result = GoogleProof.parse(link) ?: return
+        val verifier = pendingGoogle.accept(result)
+        viewModelScope.launch {
+            state.first { !it.busy }
+            if (_state.value.status?.let { it.admin || it.account != null } == true) return@launch
+            if (verifier == null || result.ticket == null) {
+                error("Google sign-in did not complete. Tap Continue with Google to try again.")
+                return@launch
+            }
+            runAction {
+                api.json("/auth/google/android/exchange", "POST", payload("ticket" to result.ticket, "verifier" to verifier))
+                change { UiState(booting = false, busy = true) }
+                updateStatus()
+            }
+        }
+    }
     fun login(username: String, password: String, admin: Boolean) = runAction {
+        pendingGoogle.clear()
         // A status request establishes the first-party guest cookie used by admin authentication.
         val status = api.status()
         if (admin && status.account != null) api.json("/auth/logout", "POST")
@@ -74,6 +97,7 @@ class ElsewhereViewModel(application: Application): AndroidViewModel(application
         updateStatus()
     }
     fun logout() = runAction {
+        pendingGoogle.clear()
         if (_generation.value.active) throw IllegalStateException("Stop the current reply first.")
         if (_state.value.status?.admin == true) api.json("/admin/logout", "POST")
         else api.json("/auth/logout", "POST")
